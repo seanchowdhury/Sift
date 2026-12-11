@@ -157,3 +157,51 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 - The monthly cost cap (needs state across runs). The per-review cap ships.
 - The 30 to 50 PR benchmark that picks the default model pairing.
 - Fork PRs through `pull_request_target`.
+
+## Usage tracking
+
+Every run leaves a small JSON record of what it did and what it cost. A weekly report adds those records up. There is no server or database: GitHub keeps the records as workflow artifacts.
+
+### Per-run record (`usage.py`)
+
+```python
+Role = Literal["finder", "verifier", "summarizer"]
+
+@dataclass(frozen=True)
+class RoleUsage: model: str; calls: int; prompt_tokens: int; completion_tokens: int; usd: float
+
+@dataclass(frozen=True)
+class RunRecord:                          # schema_version 1, serialized with to_json()/from_json()
+    schema_version: int
+    sift_version: str
+    repository: str; pr_number: int; head_sha: str
+    trigger: Literal["pull_request", "comment", "cli"]
+    started_at: str; finished_at: str     # ISO 8601, UTC
+    outcome: Literal["reviewed", "skipped", "error"]
+    skip_reason: str | None
+    files_reviewed: int
+    candidates: int; confirmed: int
+    posted_inline: int; in_summary: int; repeats: int; dismissed: int
+    rejected: Mapping[str, int]           # by RejectKind
+    incomplete: tuple[str, ...]           # Coverage.problems
+    usage: Mapping[Role, RoleUsage]
+    total_usd: float
+    approval_mode: str; approval_action: str; approval_reason: str | None
+    check_conclusion: str | None
+    dry_run: bool
+```
+
+`Budget` owns the accounting: each charge names its role, model, tokens and cost, so the limit and the record read one ledger. `run` returns the record in `RunResult`; it is built by a pure function from the run's values.
+
+`__main__` writes the record to `SIFT_RECORD_PATH` (default `$RUNNER_TEMP/sift-run.json`) and appends a short markdown table to `$GITHUB_STEP_SUMMARY`. A crash still writes an `error` record before the exit code. The action uploads the file as the artifact `sift-run-<pr>-<run id>-<attempt>`, kept for `record-retention-days` (default 90).
+
+### Weekly report (`report.py`, `sift report`)
+
+`sift report --repo owner/name --days 7` lists the repository's `sift-run-*` artifacts created in the window, downloads each, parses it with `RunRecord.from_json` (unknown schema versions and unreadable files are counted, not fatal), and prints one markdown report:
+
+- Totals: runs, PRs reviewed, skipped and errored runs, findings posted inline, incomplete reviews, total cost.
+- Cost and tokens per role and model.
+- Approval actions by kind.
+- One row per PR: runs, findings posted, cost, last approval action.
+
+Aggregation is a pure function over `Sequence[RunRecord]`; only artifact listing and download touch the network. `examples/report-workflow.yml` runs it weekly and writes the report to the job summary.

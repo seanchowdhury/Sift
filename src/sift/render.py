@@ -63,7 +63,7 @@ def anchor(span: Span, visible: frozenset[int]) -> tuple[int, int | None] | None
     return shown[0], None
 
 
-def _clean(text: str) -> str:
+def clean(text: str) -> str:
     """Keep model text from pinging people or forging Sift's hidden markers."""
     return _MENTION.sub("@​", text.replace("<!--", "&lt;!--"))
 
@@ -79,10 +79,10 @@ def _badge(severity: Severity) -> str:
 
 def finding_text(finding: Finding, *, dismissible: bool) -> str:
     candidate = finding.candidate
-    parts = [f"**{_badge(finding.severity)}** · {_clean(candidate.title)}", _clean(candidate.body)]
+    parts = [f"**{_badge(finding.severity)}** · {clean(candidate.title)}", clean(candidate.body)]
     if candidate.suggestion:
         fence = _fence(candidate.suggestion)
-        parts.append(f"<details><summary>Suggested change</summary>\n\n{fence}\n{_clean(candidate.suggestion)}"
+        parts.append(f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
                      f"\n{fence}\n</details>")
     found_by = ", ".join((candidate.lens, *finding.also_found_by))
     hint = " React with 👎 to dismiss this finding." if dismissible else ""
@@ -128,7 +128,7 @@ def _marker_for(action: Action, approval_sha: str | None) -> str:
 
 
 def _one_line(finding: Finding) -> str:
-    return f"- **{_badge(finding.severity)}** `{finding.span}` · {_clean(finding.candidate.title)}"
+    return f"- **{_badge(finding.severity)}** `{finding.span}` · {clean(finding.candidate.title)}"
 
 
 def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,

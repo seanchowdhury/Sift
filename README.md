@@ -44,7 +44,9 @@ Open a PR. Sift posts a review and a `sift` check.
 
 ### 4. Tune it (optional)
 
-Copy [`examples/.sift.yml`](examples/.sift.yml) to the repository root. Every default is written out and explained. Add a `REVIEW.md` for plain-language guidance about your codebase. Sift passes it to the finder and the verifier.
+Copy [`examples/.sift.yml`](examples/.sift.yml) to the repository root. Every default is written out and explained. Add a `REVIEW.md` with your team's rules in plain English, one `##` heading per rule. See this repository's [`REVIEW.md`](REVIEW.md) for Python and CI rules, and a commented example of domain-driven design rules.
+
+When a `REVIEW.md` exists, Sift runs one extra finder pass that checks the diff against its rules. The verifier keeps a rule finding only when it cites a rule the file contains, and Sift labels it `Rule: <heading>`. Rule findings have their own inline cap (`review.max_rule_findings`, default 3) and come after real bugs, so they never crowd one out. They don't block approval or fail the check unless you set `review.rules_block: true`. HTML comments in `REVIEW.md` are notes for people and never reach a model.
 
 Sift reads both files from the PR's base branch. A PR cannot change the rules that judge it.
 

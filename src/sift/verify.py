@@ -32,7 +32,8 @@ Answer with a single JSON object and nothing else:
   "category": one of {", ".join(c.value for c in Category)},
   "confidence": number from 0 to 1,
   "evidence": "one line copied exactly from the code that proves the verdict",
-  "reason": "one or two sentences"
+  "reason": "one or two sentences",
+  "rule": "the name of the REVIEW.md rule the code breaks, copied exactly, or null"
 }}
 
 confirmed: the code shown has this defect and it can be triggered in practice.
@@ -41,6 +42,13 @@ unsure: the code shown is not enough to tell.
 Severity: blocker = will break production, lose data or leak secrets; major = a real bug users will hit;
 minor = a real but limited bug; nit = style, naming, docs, or taste.
 Use category "speculative" when the finding has no concrete failing input."""
+
+RULES = """The team's rules (REVIEW.md on the base branch):
+{guidance}
+
+A finding that the changed code breaks one of these rules is worth a human's time even when it is about design,
+structure or style. Confirm it only when the code shown really breaks the rule, with category "rule" and "rule" set
+to the rule's name exactly as written above. Use "rule": null for every other finding."""
 
 
 def numbered_window(text: str, start: int, end: int, context: int = CONTEXT_LINES) -> str:
@@ -59,7 +67,7 @@ def build_prompt(candidate: Candidate, file_text: str, guidance: str) -> str:
         "Source (line numbers on the left, from the PR head):\n" + numbered_window(file_text, span.start, span.end),
     ]
     if guidance:
-        parts.append("Repository review guidance:\n" + guidance)
+        parts.append(RULES.format(guidance=guidance))
     return "\n\n".join(parts)
 
 
@@ -73,7 +81,14 @@ def quote_in_file(evidence: str, file_text: str) -> bool:
     return len(quote) >= 4 and any(c.isalnum() for c in quote) and quote in _squash(file_text)
 
 
-def parse_verdict(answer: Mapping, file_text: str) -> Verdict:
+def cited_rule(answer: Mapping, guidance: str) -> str | None:
+    """The rule name the verifier cited, when REVIEW.md contains it (ignoring case and whitespace)."""
+    rule = answer.get("rule")
+    name = _squash(rule).strip("*#` ") if isinstance(rule, str) else ""
+    return name if len(name) >= 4 and name.casefold() in _squash(guidance).casefold() else None
+
+
+def parse_verdict(answer: Mapping, file_text: str, guidance: str = "") -> Verdict:
     reason = str(answer.get("reason") or "").strip()
     verdict = str(answer.get("verdict") or "").strip().lower()
     if verdict == "refuted":
@@ -86,12 +101,16 @@ def parse_verdict(answer: Mapping, file_text: str) -> Verdict:
     evidence = answer.get("evidence")
     if not isinstance(evidence, str) or not quote_in_file(evidence, file_text):
         return Rejected("unsure", "the evidence quote was not found in the file")
+    rule = cited_rule(answer, guidance)
+    if category is Category.RULE and rule is None:
+        return Rejected("unsure", "the finding cites no rule that REVIEW.md contains")
     try:
         confidence = min(1.0, max(0.0, float(answer.get("confidence"))))
     except (TypeError, ValueError):
         confidence = 0.5
     return Confirmed(severity=severity, category=category, confidence=confidence,
-                     evidence=evidence.strip(), reason=reason)
+                     evidence=evidence.strip(), reason=reason,
+                     rule=rule if category is Category.RULE else None)
 
 
 async def verify_all(candidates: Sequence[Candidate], *, model: str, client: ModelClient,
@@ -124,6 +143,6 @@ async def verify_all(candidates: Sequence[Candidate], *, model: str, client: Mod
             except Exception as error:
                 log.warning("verifier failed on %s: %s", span, error)
                 return reject("error", "the verifier call failed")
-        return Verified(candidate, parse_verdict(answer, text))
+        return Verified(candidate, parse_verdict(answer, text, guidance))
 
     return list(await asyncio.gather(*(one(c) for c in candidates)))

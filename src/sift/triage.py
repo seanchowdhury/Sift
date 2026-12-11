@@ -1,5 +1,7 @@
 """Merge duplicates, skip repeats and dismissed findings, rank, and cap.
 
+REVIEW.md rule findings have their own cap and come after defects, so they never crowd out a real bug.
+
 Fingerprints come from the quoted code, not line numbers, so they survive pushes that
 only move lines. Sift reads the fingerprints hidden in its own earlier comments, so
 nothing is posted twice and nothing a person dismissed comes back.
@@ -120,12 +122,14 @@ def triage(verified: Sequence[Verified], review: ReviewConfig, previous: Collect
         else:
             fresh.append(_finding(group))
 
-    eligible = sorted((f for f in fresh if f.severity >= review.min_severity), key=_order)
-    below = [f for f in fresh if f.severity < review.min_severity]
-    cap = review.max_inline_findings
+    defects = [f for f in fresh if f.rule is None]
+    eligible = sorted((f for f in defects if f.severity >= review.min_severity), key=_order)
+    below = [f for f in defects if f.severity < review.min_severity]
+    rules = sorted((f for f in fresh if f.rule is not None), key=_order)
+    cap, rule_cap = review.max_inline_findings, review.max_rule_findings
     return Triage(
-        inline=tuple(eligible[:cap]),
-        summary=tuple(sorted(eligible[cap:] + below, key=_order)),
+        inline=tuple(eligible[:cap] + rules[:rule_cap]),
+        summary=tuple(sorted(eligible[cap:] + below + rules[rule_cap:], key=_order)),
         carried=tuple(sorted(carried, key=_order)),
         dismissed=dismissed_count,
         rejected=rejected,

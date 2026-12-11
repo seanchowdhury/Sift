@@ -445,7 +445,9 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
 
     changed_paths = [p for f in files for p in (f.path, f.previous_path) if p]
     policy = evaluate_policy(pr, changed_paths, result, cfg.approval, settings.bot_login, coverage,
-                             {t.fingerprint: t.severity for t in thread_plan.still_open})
+                             {t.fingerprint: t.severity for t in thread_plan.still_open
+                              if cfg.review.rules_block or not t.rule},
+                             rules_block=cfg.review.rules_block)
     prior = find_prior(reviews, settings.bot_login)
     reuse = None
     if settings.mode is Mode.ON and prior is not None and prior.state != "withdrawn":
@@ -454,7 +456,7 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
 
     findings = Findings(result, coverage, {f.path: patch_lines(f.patch) for f in scope.files}, len(scope.files),
                         thread_plan, pr_url=pr.url)
-    check = check_output(result, cfg.check.fail_on, coverage)
+    check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
     if settings.dry_run:
         findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
         rendered, event = _render(findings, action, prior, pr)

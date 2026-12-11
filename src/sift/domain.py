@@ -41,6 +41,7 @@ class Category(StrEnum):
     DOCS = auto()
     TESTS = auto()
     SPECULATIVE = auto()
+    RULE = auto()
 
     @classmethod
     def parse(cls, value: object) -> Category | None:
@@ -90,6 +91,7 @@ class Confirmed:
     confidence: float
     evidence: str
     reason: str
+    rule: str | None = None
 
 
 RejectKind = Literal["refuted", "unsure", "out_of_scope", "error", "budget"]
@@ -125,6 +127,14 @@ class Finding:
     @property
     def span(self) -> Span:
         return self.candidate.span
+
+    @property
+    def rule(self) -> str | None:
+        return self.confirmed.rule
+
+    def blocks(self, rules_block: bool) -> bool:
+        """Whether this finding may count against approval and the check at all."""
+        return rules_block or self.rule is None
 
 
 @dataclass(frozen=True)

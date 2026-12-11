@@ -27,14 +27,16 @@ def make_candidate(path: str = "app/db.py", start: int = 10, end: int | None = N
 
 
 def make_confirmed(severity: Severity = Severity.MAJOR, category: Category = Category.LOGIC, *,
-                   evidence: str = "cursor.execute(query)", confidence: float = 0.9) -> Confirmed:
-    return Confirmed(severity, category, confidence, evidence, "it is reachable")
+                   evidence: str = "cursor.execute(query)", confidence: float = 0.9,
+                   rule: str | None = None) -> Confirmed:
+    return Confirmed(severity, category, confidence, evidence, "it is reachable", rule)
 
 
 def make_verified(*, severity: Severity = Severity.MAJOR, category: Category = Category.LOGIC,
-                  evidence: str = "cursor.execute(query)", confidence: float = 0.9, **candidate_args) -> Verified:
+                  evidence: str = "cursor.execute(query)", confidence: float = 0.9, rule: str | None = None,
+                  **candidate_args) -> Verified:
     return Verified(make_candidate(**candidate_args), make_confirmed(severity, category, evidence=evidence,
-                                                                     confidence=confidence))
+                                                                     confidence=confidence, rule=rule))
 
 
 def make_rejected(kind: RejectKind = "refuted", **candidate_args) -> Verified:
@@ -42,9 +44,10 @@ def make_rejected(kind: RejectKind = "refuted", **candidate_args) -> Verified:
 
 
 def make_finding(severity: Severity = Severity.MAJOR, *, path: str = "app/db.py", start: int = 10,
-                 fingerprint: str = "abc123def456", **candidate_args) -> Finding:
-    return Finding(make_candidate(path, start, **candidate_args), make_confirmed(severity), fingerprint,
-                   float(severity), ())
+                 fingerprint: str = "abc123def456", rule: str | None = None, **candidate_args) -> Finding:
+    category = Category.RULE if rule else Category.LOGIC
+    return Finding(make_candidate(path, start, **candidate_args), make_confirmed(severity, category, rule=rule),
+                   fingerprint, float(severity), ())
 
 
 def make_triage(*, inline=(), summary=(), carried=(), dismissed: int = 0, rejected: int = 0) -> Triage:

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sift.domain import Severity
-from sift.render import clean
+from sift.render import RULE_LABEL, clean
 from sift.triage import FINGERPRINT_MARKER
 from sift.verify import numbered_window, quote_in_file
 
@@ -27,7 +27,7 @@ MAX_REPLY_REASON = 300
 
 ThreadState = Literal["open", "resolved_by_sift", "resolved_by_person", "resolved_ignored"]
 
-_BADGE = re.compile(r"^\s*\*\*(\w+)\*\*\s*·")
+_BADGE = re.compile(rf"^\s*\*\*(\w+)\*\*\s*·(\s*{RULE_LABEL})?")
 _HIDDEN = re.compile(r"<!--.*?-->", re.DOTALL)
 _DIFF_HEADER = re.compile(r'^diff --git "?a/(?P<old>.+?)"? "?b/(?P<new>.+?)"?$', re.MULTILINE)
 
@@ -59,6 +59,7 @@ class EarlierThread:
     finding_text: str
     diff_hunk: str
     state: ThreadState
+    rule: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,7 @@ def earlier_thread(raw: Mapping, state: ThreadState) -> EarlierThread | None:
     line = (original if raw.get("isOutdated") else current) or current or original or 1
     return EarlierThread(
         thread_id=raw["id"], comment_id=comment["databaseId"], fingerprint=found.group(1), severity=severity,
+        rule=bool(badge and badge.group(2)),
         path=raw["path"], line=line, commit=(comment.get("originalCommit") or {}).get("oid") or "",
         finding_text=_HIDDEN.sub("", body).strip(), diff_hunk=comment.get("diffHunk") or "", state=state)
 

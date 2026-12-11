@@ -13,3 +13,18 @@ Route each approved edit by who it helps:
 - **General pstack lessons** that would help any repo: do not edit them anywhere. List them under a "For the pstack fork" heading in your reply, with the skill name and the proposed change, so they can be carried to a fork of pstack-claude.
 
 Skip reflect only for a one-line answer or when the user says to skip it.
+
+## Testing a Sift change live (only when asked)
+
+Do this only when the user asks for a live test. It is not part of the normal flow for a PR.
+
+The Sift workflow runs `uses: ./`, so a PR runs its own copy of Sift. A PR opened into a feature branch therefore runs that branch's unmerged code against real GitHub, with the real token.
+
+1. Branch off the feature branch and add a small throwaway file with a few planted bugs.
+2. In that branch's `.github/workflows/sift.yml`, set `approvals: 'observe'`, so the review reports the approval decision without approving.
+3. Open a PR with the feature branch as its base, titled "do not merge", and wait for the Sift run.
+4. Read the result: `gh api repos/<owner>/<repo>/pulls/<n>/comments` for inline findings, and a GraphQL `reviewThreads` query for each thread's resolved state and replies.
+5. Push fixes in steps and check each run does what the change promises.
+6. Close the PR (never merge it) and remove its worktree.
+
+Each push costs a few cents of model credit and about 2 minutes.

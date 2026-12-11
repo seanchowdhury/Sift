@@ -1,0 +1,159 @@
+# Sift architecture (v1)
+
+Sift is a low-noise pull request reviewer. It wraps the PR-Agent CLI and adds the parts PR-Agent lacks: verification of each finding, dedupe, a hard cap on inline comments, and an admin-gated approval step. It runs as a GitHub Action, reviews GitHub pull requests only, and is tested with Anthropic and Gemini models.
+
+## How a run works
+
+```
+event (pull_request | issue_comment "/sift review")
+  -> load      .sift.yml + REVIEW.md from the BASE branch, approval mode from SIFT_APPROVALS
+  -> scope     skip drafts, bots, forks, ignored and generated files
+  -> find      PR-Agent `review` per lens group, publishing off, --json-output
+  -> verify    one verifier call per candidate; evidence quote must exist in the file
+  -> triage    merge duplicates, drop repeats of earlier Sift comments and 👎 ones, rank, cap
+  -> approve   policy check; on a new push, stateless reuse check of an earlier Sift approval
+  -> publish   one GitHub review (inline findings + collapsed summary) and a `sift` check run
+```
+
+The core is pure functions over typed values. One shell module, `run.py`, does all GitHub and model I/O and calls the core in order.
+
+## Seam with PR-Agent
+
+Sift runs `python -m pr_agent.cli --pr_url <url> --json-output <file> review` as a subprocess, with settings passed as environment variables (`SECTION__KEY`). It never imports PR-Agent internals. It reads `review.key_issues_to_review`, `usage` and `coverage` from the JSON file. PR-Agent is pinned to an exact version because that JSON shape is the only contract.
+
+Settings Sift forces on every run:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `CONFIG__PUBLISH_OUTPUT` | `false` | Sift publishes, not PR-Agent |
+| `CONFIG__USE_REPO_SETTINGS_FILE` | `false` | a PR must not change its own review through `.pr_agent.toml` |
+| `CONFIG__USE_GLOBAL_SETTINGS_FILE` | `false` | same |
+| `CONFIG__ENABLE_AUTO_APPROVAL` | `false` | approval belongs to Sift's admin gate |
+| `CONFIG__MODEL` | `roles.finder` | the finder role |
+| `CONFIG__FALLBACK_MODELS` | `[]` | a silent model swap would void the benchmark |
+| `PR_REVIEWER__PERSISTENT_FINDING_STATE` | `false` | Sift is stateless |
+| `PR_REVIEWER__MIN_FINDING_CONFIDENCE` | `1` | makes the model rate each finding |
+| `PR_REVIEWER__EXTRA_INSTRUCTIONS` | lens text + noise rules + REVIEW.md | narrows each pass |
+
+## Domain types (`domain.py`)
+
+Each stage produces a new type instead of filling optional fields on one shared record, so a value that has not been verified cannot be ranked or posted.
+
+```python
+class Severity(IntEnum): NIT=1; MINOR=2; MAJOR=3; BLOCKER=4
+class Category(StrEnum): LOGIC, SECURITY, CONCURRENCY, API_CONTRACT, PERFORMANCE, DATA_LOSS,
+                         ERROR_HANDLING, STYLE, NAMING, DOCS, TESTS, SPECULATIVE
+DEFAULT_OFF: frozenset[Category] = {STYLE, NAMING, DOCS, TESTS, SPECULATIVE}
+
+@dataclass(frozen=True)
+class Span: path: str; start: int; end: int            # 1-based, start <= end
+
+@dataclass(frozen=True)
+class Candidate:                                       # finder output
+    span: Span; title: str; body: str; lens: str
+    finder_confidence: int | None; suggestion: str | None
+
+@dataclass(frozen=True)
+class Confirmed:
+    severity: Severity; category: Category; confidence: float  # 0..1
+    evidence: str                                      # a line proven to exist in the file
+    reason: str
+
+@dataclass(frozen=True)
+class Rejected:
+    kind: Literal["refuted", "unsure", "out_of_scope", "error", "budget"]; reason: str
+
+Verdict = Confirmed | Rejected
+
+@dataclass(frozen=True)
+class Verified: candidate: Candidate; verdict: Verdict
+
+@dataclass(frozen=True)
+class Finding:                                         # a confirmed, deduped, scored finding
+    candidate: Candidate; confirmed: Confirmed
+    fingerprint: str; score: float; also_found_by: tuple[str, ...]
+
+@dataclass(frozen=True)
+class Triage:
+    inline: tuple[Finding, ...]       # at most review.max_inline_findings
+    summary: tuple[Finding, ...]      # confirmed but over the cap or under min_severity
+    repeats: int; dismissed: int; rejected: int
+```
+
+## Approvals (`approval.py`)
+
+The mode comes from the Actions variable `SIFT_APPROVALS`, never from a repo file, so a PR author cannot change it. Any value other than `observe` or `on` means `off`.
+
+```python
+class Mode(StrEnum): OFF, OBSERVE, ON
+
+@dataclass(frozen=True)
+class PolicyResult: passed: bool; reasons: tuple[str, ...]  # reasons it failed, empty if passed
+
+def evaluate_policy(pr: PullRequestFacts, files: Sequence[str], triage: Triage,
+                    policy: ApprovalPolicy, bot_login: str) -> PolicyResult
+```
+
+The policy fails when any of these hold: a finding at `approval.max_severity` or above survived; lines changed exceed `max_lines_changed`; a file is outside `allowed_paths`; a file matches a protected path (built-in list plus the repo's own); the author is not in `allowed_authors`; a required label is missing; the author is Sift's own bot; the review was incomplete (a finder pass failed, files went unreviewed, or the budget ran out).
+
+### Approval across pushes
+
+Sift marks its approving reviews with `<!-- sift:approval sha=<commit> -->`, so it can find its last approval without storing state.
+
+```python
+class Intent(IntEnum): IDENTICAL=0; SAME_INTENT=1; SMALL_EXTENSION=2; NEW=3
+
+@dataclass(frozen=True)
+class ReuseFacts: diff: Intent; review_passed: bool
+
+def parse_reuse_rule(text: str) -> Callable[[ReuseFacts], bool]   # e.g. "diff <= same_intent AND review = pass"
+```
+
+The approval action is one sum type, decided by a pure function:
+
+```python
+Action = Approve(reason) | KeepApproval(reason) | Dismiss(review_id, reason)
+       | WouldApprove(reason) | WouldNotApprove(reasons) | Nothing
+def decide(mode, policy: PolicyResult, prior: PriorApproval | None, reuse: ReuseOutcome | None) -> Action
+```
+
+Rules:
+
+1. Mode `off`: `Nothing`. Mode `observe`: `WouldApprove` or `WouldNotApprove`, and no GitHub approval.
+2. Mode `on`, no earlier Sift approval: `Approve` if the policy passes, otherwise `WouldNotApprove`.
+3. Mode `on`, an earlier Sift approval on another commit:
+   - If the approved commit is gone (force-push or rebase), `Dismiss`.
+   - Compare the PR diff at the approved commit with the PR diff at the new head (both against the merge base). Identical text gives `Intent.IDENTICAL` with no model call.
+   - Otherwise ask the summarizer model to classify the change between the two commits, from the diffs only. The PR title, body and commit messages are never sent, because an author could word them to steer the answer.
+   - A missing or unreadable model answer counts as `NEW`.
+   - If the reuse rule passes, `KeepApproval` (and re-submit the approval if GitHub dismissed it as stale). If it fails, `Dismiss`. Sift does not approve a fresh head after a failed reuse check; a person approves it.
+4. If submitting an approval fails (for example the token lacks permission), Sift reports `WouldApprove` with the error instead.
+
+## Identity
+
+The Action signs in as a GitHub App when `app-id` and `app-private-key` are set, using `actions/create-github-app-token`. Without them it falls back to `GITHUB_TOKEN`, which can approve only if an admin enables "Allow GitHub Actions to create and approve pull requests". The bot login (`<app-slug>[bot]` or `github-actions[bot]`) is passed to Sift so it never approves its own PRs.
+
+## Modules
+
+| Module | Owns | Pure |
+| --- | --- | --- |
+| `domain.py` | types above | yes |
+| `config.py` | parse `.sift.yml` into frozen config; reject unknown keys | yes |
+| `globs.py` | gitignore-style matching | yes |
+| `scope.py` | skip decision and reviewable files | yes |
+| `finder.py` | PR-Agent subprocess, env, JSON parse into `Candidate` | boundary |
+| `llm.py` | LiteLLM calls, JSON extraction, per-review budget | boundary |
+| `verify.py` | verifier prompt and verdict parse into `Verdict` | prompt + parse pure |
+| `triage.py` | dedupe, fingerprints, rank, cap | yes |
+| `approval.py` | policy, reuse rule, intent prompt, `decide` | yes except the intent call |
+| `render.py` | review body, inline comments, check run text | yes |
+| `github.py` | the REST calls Sift makes | boundary |
+| `run.py` | the one orchestration shell | no |
+| `__main__.py` | read the Actions event and env, call `run` | boundary |
+
+## Deferred from v1
+
+- Resolving Sift's own comments when their lines are fixed (needs GraphQL review threads).
+- The monthly cost cap (needs state across runs). The per-review cap ships.
+- The 30 to 50 PR benchmark that picks the default model pairing.
+- Fork PRs through `pull_request_target`.

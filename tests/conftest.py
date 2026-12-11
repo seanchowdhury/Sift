@@ -17,6 +17,7 @@ from sift.domain import (
     Triage,
     Verified,
 )
+from sift.usage import SCHEMA_VERSION, RoleUsage, RunRecord
 
 
 def make_candidate(path: str = "app/db.py", start: int = 10, end: int | None = None, *, title: str = "Bug",
@@ -68,3 +69,16 @@ def sync(test):
     def wrapper(*args, **kwargs):
         return asyncio.run(test(*args, **kwargs))
     return wrapper
+
+
+def make_record(**overrides) -> RunRecord:
+    fields = dict(
+        schema_version=SCHEMA_VERSION, sift_version="0.1.0", repository="acme/widgets", pr_number=7,
+        head_sha="e" * 40, trigger="pull_request", started_at="2026-01-05T10:00:00+00:00",
+        finished_at="2026-01-05T10:01:00+00:00", outcome="reviewed", skip_reason=None, files_reviewed=3,
+        candidates=4, confirmed=2, posted_inline=1, in_summary=1, repeats=0, dismissed=0, rejected={"refuted": 2},
+        incomplete=(),
+        usage={"finder": RoleUsage("fm", 2, 1000, 200, 0.05), "verifier": RoleUsage("vm", 4, 800, 40, 0.01)},
+        total_usd=0.06, approval_mode="off", approval_action="none", approval_reason=None,
+        check_conclusion="success", dry_run=False)
+    return RunRecord(**{**fields, **overrides})

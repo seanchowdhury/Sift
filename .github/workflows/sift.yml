@@ -1,0 +1,35 @@
+name: Sift
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  sift:
+    # Fork PRs never get secrets, so they are skipped. A `/sift review` comment runs a review on demand.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/sift review'))
+    runs-on: ubuntu-latest
+    concurrency:
+      group: sift-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    steps:
+      # Runs this repository's own copy of the action. On pull_request that is the PR's version of Sift;
+      # on issue_comment it is the default branch's version.
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          approvals: 'off'

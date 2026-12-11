@@ -1,0 +1,323 @@
+"""End to end through `run`, with a fake GitHub, a fake model and a fake finder. No network."""
+
+from __future__ import annotations
+
+import pytest
+from conftest import make_candidate, make_file, make_pr, sync
+from fake_github import BASE, BOT, HEAD, FakeGitHub, finder_returning, source_file, verifier_by_title
+from fakes import FakeModel
+
+from sift.approval import Mode, approval_marker
+from sift.llm import LiteLLMClient
+from sift.run import RunResult, Settings, Trigger, run
+from sift.triage import FINGERPRINT_MARKER
+
+PATCH = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 61))
+OLD_HEAD = "c" * 40
+NEW_HEAD = "d" * 40
+CONFIG = "review:\n  max_inline_findings: 3\n"
+
+
+def issue(n: int, severity: str = "major", **kw):
+    return make_candidate("app/db.py", n, title=f"{severity} issue {n}",
+                          body=f"Wording{n} word{n} term{n} extra{n}", **kw)
+
+
+def world(*, config: str = CONFIG, pr=None, **kw) -> FakeGitHub:
+    gh = FakeGitHub(pr or make_pr(), [make_file("app/db.py", PATCH)], texts={"app/db.py": source_file(),
+                                                                                ".sift.yml": config}, **kw)
+    return gh
+
+
+def settings(mode: Mode = Mode.OFF, **kw) -> Settings:
+    return Settings(mode=mode, bot_login=BOT, github_token="tok", **kw)
+
+
+def go(gh, candidates=(), *, mode=Mode.OFF, trigger=None, intent="new", model=None, finder=None, **kw) -> RunResult:
+    model = model or verifier_by_title(intent)
+    return sync(run)(gh, trigger or Trigger(7, manual=False), settings(mode, **kw), model_factory=lambda budget: model,
+                     find=finder or finder_returning(candidates))
+
+
+def test_posts_one_review_with_capped_inline_comments_and_a_failing_check():
+    gh = world()
+    candidates = [issue(n * 5, "major") for n in range(1, 7)] + [issue(50, "blocker")]
+    result = go(gh, candidates)
+
+    (review,) = gh.created
+    assert review["event"] == "COMMENT" and review["commit_id"] == HEAD
+    assert len(review["comments"]) == 3
+    assert review["comments"][0]["body"].startswith("**Blocker**")
+    assert all(c["path"] == "app/db.py" and c["side"] == "RIGHT" for c in review["comments"])
+    assert "4 more finding(s) not posted inline" in review["body"]
+    (check,) = gh.checks
+    assert check["name"] == "sift" and check["conclusion"] == "failure" and check["head_sha"] == HEAD
+    assert result.event == "COMMENT"
+
+
+def test_unverified_findings_never_post():
+    gh = world()
+
+    def skeptic(model, system, user):
+        return {"verdict": "refuted", "reason": "handled elsewhere"}
+
+    go(gh, [issue(1), issue(2)], model=FakeModel(skeptic))
+    (review,) = gh.created
+    assert review["comments"] == [] and "2 rejected" in review["body"]
+    assert gh.checks[0]["conclusion"] == "success"
+
+
+def test_a_repeat_on_the_next_push_is_skipped_but_still_counted_for_the_check():
+    gh = world()
+    go(gh, [issue(5, "blocker")])
+    assert len(gh.created[0]["comments"]) == 1
+
+    gh.pr = make_pr(head_sha=NEW_HEAD)
+    go(gh, [issue(5, "blocker"), issue(30, "major")])
+    second = gh.created[1]
+    assert len(second["comments"]) == 1 and "issue 30" in second["comments"][0]["body"]
+    assert "1 earlier finding(s) still present" in second["body"]
+    assert gh.checks[1]["conclusion"] == "failure"
+
+
+def test_a_thumbs_down_from_a_writer_dismisses_the_finding_for_good():
+    gh = world(permissions={"maint": "write"})
+    go(gh, [issue(5, "blocker")])
+    comment_id = gh.comment_log[0]["id"]
+    assert FINGERPRINT_MARKER.search(gh.comment_log[0]["body"])
+    gh.reactions[comment_id] = [{"content": "-1", "user": {"login": "maint"}}]
+
+    go(gh, [issue(5, "blocker")])
+    second = gh.created[1]
+    assert second["comments"] == [] and "1 dismissed" in second["body"]
+    assert gh.checks[1]["conclusion"] == "success"
+
+
+def test_thumbs_down_from_the_author_a_reader_or_the_bot_does_not_dismiss():
+    gh = world(permissions={"maint": "write", "reader": "read"})
+    go(gh, [issue(5)])
+    gh.reactions[gh.comment_log[0]["id"]] = [
+        {"content": "-1", "user": {"login": BOT}},
+        {"content": "-1", "user": {"login": "alice"}},
+        {"content": "-1", "user": {"login": "reader"}},
+        {"content": "-1", "user": {"login": "stranger"}},
+        {"content": "+1", "user": {"login": "maint"}},
+    ]
+    go(gh, [issue(5)])
+    assert "1 earlier finding(s) still present" in gh.created[1]["body"]
+
+
+def test_observe_mode_reports_what_it_would_do_and_submits_nothing():
+    gh = world()
+    result = go(gh, [], mode=Mode.OBSERVE)
+    (review,) = gh.created
+    assert review["event"] == "COMMENT"
+    assert "would approve" in review["body"] and "observe mode" in review["body"]
+    assert "sift:approval" not in review["body"]
+    assert type(result.action).__name__ == "WouldApprove"
+
+
+def test_off_mode_says_nothing_about_approval():
+    gh = world()
+    go(gh, [])
+    assert "approve" not in gh.created[0]["body"].lower()
+
+
+def test_on_mode_approves_a_clean_small_pr_and_marks_the_review():
+    gh = world()
+    go(gh, [], mode=Mode.ON)
+    (review,) = gh.created
+    assert review["event"] == "APPROVE"
+    assert approval_marker(HEAD) in review["body"]
+
+
+def test_on_mode_does_not_approve_when_the_policy_fails():
+    gh = world(pr=make_pr(additions=500))
+    go(gh, [], mode=Mode.ON)
+    assert gh.created[0]["event"] == "COMMENT" and "would not approve" in gh.created[0]["body"]
+    assert "lines changed" in gh.created[0]["body"]
+
+
+def test_on_mode_does_not_approve_an_incomplete_review():
+    gh = world()
+    go(gh, [], mode=Mode.ON, finder=finder_returning([], failed_passes=1))
+    assert gh.created[0]["event"] == "COMMENT" and "incomplete" in gh.created[0]["body"]
+    assert gh.checks[0]["conclusion"] == "neutral"
+
+
+def test_files_the_finder_could_not_cover_block_approval_but_ignored_files_do_not():
+    gh = world()
+    go(gh, [], mode=Mode.ON, finder=finder_returning([], unreviewed_files={"yarn.lock"}))
+    assert gh.created[0]["event"] == "APPROVE"
+    go(gh, [], mode=Mode.ON, finder=finder_returning([], unreviewed_files={"app/db.py"}))
+    assert gh.created[1]["event"] == "COMMENT"
+
+
+def test_approval_failure_falls_back_to_would_approve_with_the_error():
+    gh = world()
+    gh.reject_approvals = True
+    result = go(gh, [], mode=Mode.ON)
+    (review,) = gh.created
+    assert review["event"] == "COMMENT" and "submitting the approval failed" in review["body"]
+    assert type(result.action).__name__ == "WouldApprove"
+
+
+def approved_world(head: str = NEW_HEAD, **kw):
+    gh = world(pr=make_pr(head_sha=head), **kw)
+    gh.commit_shas = [OLD_HEAD, head]
+    gh.prior_id = gh.seed_approval(OLD_HEAD)
+    return gh
+
+
+def test_new_intent_push_dismisses_the_earlier_approval_and_does_not_approve_the_new_head():
+    gh = approved_world()
+    gh.diffs = {(BASE, OLD_HEAD): "+small change", (BASE, NEW_HEAD): "+small change\n+a whole new endpoint",
+                (OLD_HEAD, NEW_HEAD): "+a whole new endpoint"}
+    result = go(gh, [], mode=Mode.ON, intent="new")
+
+    assert [rid for rid, _ in gh.dismissed] == [gh.prior_id]
+    (review,) = gh.created
+    assert review["event"] == "COMMENT" and "withdrawn" in review["body"]
+    assert type(result.action).__name__ == "Dismiss"
+
+    go(gh, [], mode=Mode.ON, intent="same_intent")
+    assert gh.created[-1]["event"] == "COMMENT" and "person must approve" in gh.created[-1]["body"]
+    assert len(gh.dismissed) == 1
+
+
+def test_same_intent_push_keeps_the_earlier_approval_without_a_new_one():
+    gh = approved_world()
+    gh.diffs = {(BASE, OLD_HEAD): "+a", (BASE, NEW_HEAD): "+a\n+b", (OLD_HEAD, NEW_HEAD): "+b"}
+    go(gh, [], mode=Mode.ON, intent="same_intent")
+    assert gh.dismissed == []
+    (review,) = gh.created
+    assert review["event"] == "COMMENT" and "Earlier approval kept" in review["body"]
+
+
+def test_identical_diff_needs_no_model_call():
+    gh = approved_world()
+    same = "index 1..2\n+a"
+    gh.diffs = {(BASE, OLD_HEAD): same, (BASE, NEW_HEAD): same.replace("1..2", "3..4")}
+    model = verifier_by_title()
+    go(gh, [], mode=Mode.ON, model=model)
+    assert gh.dismissed == [] and "Earlier approval kept" in gh.created[0]["body"]
+    assert not any("how the newer state relates" in system for _, system, _ in model.calls)
+
+
+def test_force_push_that_removed_the_approved_commit_dismisses():
+    gh = approved_world()
+    gh.commit_shas = [NEW_HEAD]
+    go(gh, [], mode=Mode.ON, intent="same_intent")
+    assert [rid for rid, _ in gh.dismissed] == [gh.prior_id]
+
+
+def test_unreachable_diffs_fail_safe_to_new():
+    gh = approved_world()
+    go(gh, [], mode=Mode.ON, intent="same_intent")
+    assert [rid for rid, _ in gh.dismissed] == [gh.prior_id]
+
+
+def test_a_finding_on_the_new_push_defeats_the_reuse_rule():
+    gh = approved_world()
+    gh.diffs = {(BASE, OLD_HEAD): "+a", (BASE, NEW_HEAD): "+a\n+b", (OLD_HEAD, NEW_HEAD): "+b"}
+    go(gh, [issue(5, "major")], mode=Mode.ON, intent="same_intent")
+    assert [rid for rid, _ in gh.dismissed] == [gh.prior_id]
+
+
+def test_github_dismissed_approval_is_re_submitted_against_the_original_commit_when_reuse_holds():
+    gh = world(pr=make_pr(head_sha=NEW_HEAD))
+    gh.commit_shas = [OLD_HEAD, NEW_HEAD]
+    gh.seed_approval(OLD_HEAD, state="DISMISSED")
+    gh.diffs = {(BASE, OLD_HEAD): "+a", (BASE, NEW_HEAD): "+a\n+b", (OLD_HEAD, NEW_HEAD): "+b"}
+    go(gh, [], mode=Mode.ON, intent="same_intent")
+    (review,) = gh.created
+    assert review["event"] == "APPROVE" and approval_marker(OLD_HEAD) in review["body"]
+    assert gh.dismissed == []
+
+
+def test_a_stale_approval_that_no_longer_applies_is_withdrawn_without_calling_github():
+    gh = world(pr=make_pr(head_sha=NEW_HEAD))
+    gh.commit_shas = [OLD_HEAD, NEW_HEAD]
+    stale_id = gh.seed_approval(OLD_HEAD, state="DISMISSED")
+    go(gh, [], mode=Mode.ON, intent="new")
+    assert gh.dismissed == [] and f"sift:withdrawn review={stale_id}" in gh.created[0]["body"]
+    go(gh, [], mode=Mode.ON, intent="same_intent")
+    assert "person must approve" in gh.created[1]["body"]
+
+
+def test_failed_dismissal_is_reported_and_retried_next_time_not_recorded_as_withdrawn():
+    gh = approved_world()
+    gh.reject_dismissals = True
+    go(gh, [], mode=Mode.ON, intent="new")
+    assert "could not withdraw" in gh.created[0]["body"] and "sift:withdrawn" not in gh.created[0]["body"]
+    gh.reject_dismissals = False
+    go(gh, [], mode=Mode.ON, intent="new")
+    assert [rid for rid, _ in gh.dismissed] == [gh.prior_id]
+
+
+def test_dry_run_computes_everything_and_writes_nothing():
+    gh = world()
+    result = go(gh, [issue(5, "blocker")], mode=Mode.ON, dry_run=True)
+    assert gh.created == [] and gh.checks == [] and gh.dismissed == []
+    assert result.review and len(result.review.comments) == 1 and result.check.conclusion == "failure"
+
+
+@pytest.mark.parametrize("pr, trigger, expect_check", [
+    (make_pr(head_repo="mallory/widgets"), Trigger(7, manual=False), False),
+    (make_pr(head_repo="mallory/widgets"), Trigger(7, manual=True), False),
+    (make_pr(draft=True), Trigger(7, manual=False), True),
+])
+def test_skipped_prs_post_no_review_and_no_finder_run(pr, trigger, expect_check):
+    gh = world(pr=pr)
+
+    async def exploding_finder(*args):
+        raise AssertionError("finder must not run")
+
+    result = go(gh, trigger=trigger, finder=exploding_finder, mode=Mode.ON)
+    assert result.skipped and gh.created == []
+    assert (len(gh.checks) == 1 and gh.checks[0]["conclusion"] == "neutral") is expect_check
+
+
+def test_manual_review_runs_on_a_draft_for_a_writer_and_is_ignored_for_everyone_else():
+    gh = world(pr=make_pr(draft=True), permissions={"maint": "write", "rando": "read"})
+    ignored = go(gh, [], trigger=Trigger(7, manual=True, actor="rando"))
+    assert ignored.skipped and "write access" in ignored.skipped and gh.created == []
+    go(gh, [], trigger=Trigger(7, manual=True, actor="maint"))
+    assert len(gh.created) == 1
+
+
+def test_invalid_config_on_the_base_branch_fails_the_check_and_posts_no_review():
+    gh = world(config="review:\n  max_inline: 3")
+    result = go(gh, [issue(1)])
+    assert gh.created == [] and result.skipped
+    assert gh.checks[0]["conclusion"] == "failure" and "max_inline" in gh.checks[0]["summary"]
+
+
+def test_config_and_guidance_come_from_the_base_commit_not_the_head():
+    seen = []
+
+    class Spy(FakeGitHub):
+        def file_text(self, path, ref):
+            seen.append((path, ref))
+            return super().file_text(path, ref)
+
+    gh = Spy(make_pr(), [make_file("app/db.py", PATCH)], texts={"app/db.py": source_file()})
+    go(gh, [])
+    assert {(p, r) for p, r in seen if p in (".sift.yml", "REVIEW.md")} == {(".sift.yml", BASE), ("REVIEW.md", BASE)}
+    assert {r for p, r in seen if p == "app/db.py"} <= {HEAD}
+
+
+def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approval_is_blocked(monkeypatch):
+    monkeypatch.setattr("sift.run.finder_cost_usd", lambda *args: 0.6)
+    gh = world(config="budget:\n  max_usd_per_review: 0.5\n")
+
+    class NeverCalled(LiteLLMClient):
+        async def complete_json(self, model, system, user):
+            self.budget.check()
+            raise AssertionError("the budget should have stopped this call")
+
+    result = sync(run)(gh, Trigger(7, manual=False), settings(Mode.ON), model_factory=NeverCalled,
+                       find=finder_returning([issue(5)], prompt_tokens=10, completion_tokens=5))
+    assert gh.created[0]["event"] == "COMMENT"
+    assert "the review budget ran out" in gh.created[0]["body"]
+    assert result.check.conclusion == "neutral"

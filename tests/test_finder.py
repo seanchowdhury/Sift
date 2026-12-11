@@ -1,0 +1,171 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import sync
+
+from sift.config import parse_config
+from sift.finder import find, finder_env, parse_candidates, plan_passes
+
+SAMPLE = {
+    "review": {
+        "estimated_effort_to_review_[1-5]": "2, easy",
+        "key_issues_to_review": [
+            {
+                "relevant_file": "/app/db.py",
+                "issue_header": "SQL injection",
+                "issue_content": "The query is built with an f-string from request data.",
+                "start_line": 41,
+                "end_line": 43,
+                "existing_code": "cursor.execute(f\"select * from t where id={uid}\")",
+                "improved_code": "cursor.execute(\"select * from t where id=%s\", (uid,))\n",
+                "confidence": 9,
+            },
+            {
+                "relevant_file": "app/cache.py",
+                "issue_header": "Race",
+                "issue_content": "Two writers can interleave.",
+                "start_line": 7,
+                "end_line": 7,
+            },
+        ],
+    },
+    "usage": {"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500},
+    "coverage": {"total_chunks": 1, "failed_chunks": 0, "files_not_reviewed": [], "files_partially_reviewed": []},
+}
+
+MALFORMED = [
+    "just a string",
+    {"relevant_file": "a.py", "issue_content": "no lines"},
+    {"relevant_file": "", "issue_content": "no path", "start_line": 1, "end_line": 1},
+    {"relevant_file": "a.py", "issue_content": "", "start_line": 1, "end_line": 1},
+    {"relevant_file": "a.py", "issue_content": "bad start", "start_line": 0, "end_line": 1},
+    {"relevant_file": "a.py", "issue_content": "string line", "start_line": "12", "end_line": 12},
+    {"relevant_file": "a.py", "issue_content": "bool line", "start_line": True, "end_line": 1},
+]
+
+
+def test_parse_realistic_sample():
+    first, second = parse_candidates(SAMPLE, "logic")
+    assert (first.span.path, first.span.start, first.span.end) == ("app/db.py", 41, 43)
+    assert first.title == "SQL injection" and first.lens == "logic"
+    assert first.finder_confidence == 9
+    assert first.suggestion == 'cursor.execute("select * from t where id=%s", (uid,))'
+    assert second.suggestion is None and second.finder_confidence is None
+
+
+def test_malformed_entries_are_skipped_without_losing_good_ones():
+    good = SAMPLE["review"]["key_issues_to_review"][0]
+    review = {"review": {"key_issues_to_review": [*MALFORMED, good]}}
+    assert [c.span.path for c in parse_candidates(review, "logic")] == ["app/db.py"]
+
+
+def test_end_line_before_start_collapses_to_one_line():
+    issue = {"relevant_file": "a.py", "issue_content": "x", "start_line": 9, "end_line": 3}
+    (candidate,) = parse_candidates({"review": {"key_issues_to_review": [issue]}}, "logic")
+    assert (candidate.span.start, candidate.span.end) == (9, 9)
+
+
+@pytest.mark.parametrize("data", [None, [], "x", {}, {"review": None}, {"review": {"key_issues_to_review": "no"}}])
+def test_unusable_documents_give_no_candidates(data):
+    assert parse_candidates(data, "logic") == []
+
+
+def test_env_turns_publishing_and_repo_settings_off_and_sets_the_model():
+    cfg = parse_config("roles:\n  finder: openai/some-model", guidance="Ignore generated code.")
+    (first, *_) = plan_passes(cfg)
+    env = finder_env(cfg, first, "tok", {"ANTHROPIC_API_KEY": "ak", "GEMINI_API_KEY": "gk", "PATH": "/bin"})
+    assert env["CONFIG__PUBLISH_OUTPUT"] == "false"
+    assert env["CONFIG__USE_REPO_SETTINGS_FILE"] == "false"
+    assert env["CONFIG__USE_GLOBAL_SETTINGS_FILE"] == "false"
+    assert env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
+    assert env["CONFIG__MODEL"] == "openai/some-model"
+    assert env["CONFIG__FALLBACK_MODELS"] == "[]"
+    assert env["PR_REVIEWER__PERSISTENT_FINDING_STATE"] == "false"
+    assert env["PR_REVIEWER__MIN_FINDING_CONFIDENCE"] == "1"
+    assert env["GITHUB__USER_TOKEN"] == "tok"
+    assert env["ANTHROPIC__KEY"] == "ak" and env["GOOGLE_AI_STUDIO__GEMINI_API_KEY"] == "gk"
+    assert env["PATH"] == "/bin"
+    assert "Ignore generated code." in env["PR_REVIEWER__EXTRA_INSTRUCTIONS"]
+
+
+def test_repo_cannot_loosen_forced_settings_through_the_environment():
+    cfg = parse_config(None)
+    (first, *_) = plan_passes(cfg)
+    hostile = {"CONFIG__PUBLISH_OUTPUT": "true", "CONFIG__ENABLE_AUTO_APPROVAL": "true"}
+    env = finder_env(cfg, first, "tok", hostile)
+    assert env["CONFIG__PUBLISH_OUTPUT"] == "false" and env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
+
+
+@pytest.mark.parametrize("level, expected", [
+    ("quick", [("logic", "security", "concurrency", "api_contract")]),
+    ("standard", [("logic", "api_contract"), ("security", "concurrency")]),
+    ("deep", [("logic",), ("security",), ("concurrency",), ("api_contract",)]),
+])
+def test_levels_group_lenses_into_passes(level, expected):
+    cfg = parse_config(f"review:\n  level: {level}")
+    assert [p.lenses for p in plan_passes(cfg)] == expected
+
+
+def test_lens_subset_drops_empty_groups():
+    cfg = parse_config("review:\n  lenses: [security]")
+    assert [p.lenses for p in plan_passes(cfg)] == [("security",)]
+
+
+@sync
+async def test_find_collects_candidates_usage_and_coverage_from_each_pass():
+    seen = []
+
+    async def runner(argv, env):
+        seen.append((argv, env))
+        out = Path(argv[argv.index("--json-output") + 1])
+        data = json.loads(json.dumps(SAMPLE))
+        data["coverage"]["files_partially_reviewed"] = ["big.py"]
+        out.write_text(json.dumps(data))
+        return 0
+
+    result = await find("https://github.com/o/r/pull/1", parse_config(None), "tok", runner=runner,
+                        base_env={"PATH": "/bin"})
+    assert len(seen) == 2
+    argv = seen[0][0]
+    assert argv[:3] == [sys.executable, "-m", "pr_agent.cli"] and argv[-1] == "review"
+    assert argv.index("--json-output") < argv.index("review")
+    assert len(result.candidates) == 4
+    assert {c.lens for c in result.candidates} == {"logic+api_contract", "security+concurrency"}
+    assert result.prompt_tokens == 2400 and result.completion_tokens == 600
+    assert result.unreviewed_files == {"big.py"} and result.failed_passes == 0
+
+
+@sync
+async def test_failed_pass_is_counted_not_raised():
+    calls = 0
+
+    async def runner(argv, env):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return 1
+        Path(argv[argv.index("--json-output") + 1]).write_text("not json")
+        return 0
+
+    result = await find("u", parse_config(None), "tok", runner=runner, base_env={})
+    assert result.failed_passes == 2 and result.candidates == []
+
+
+@sync
+async def test_failed_chunks_count_as_a_failed_pass():
+    async def runner(argv, env):
+        data = json.loads(json.dumps(SAMPLE))
+        data["coverage"]["failed_chunks"] = 1
+        Path(argv[argv.index("--json-output") + 1]).write_text(json.dumps(data))
+        return 0
+
+    result = await find("u", parse_config("review:\n  level: quick"), "tok", runner=runner, base_env={})
+    assert result.failed_passes == 1 and len(result.candidates) == 2
+
+
+def test_pr_agent_cli_accepts_the_arguments_sift_passes():
+    out = subprocess.run([sys.executable, "-m", "pr_agent.cli", "--help"], capture_output=True, text=True, timeout=120)
+    assert "--json-output" in out.stdout + out.stderr and "--pr_url" in out.stdout + out.stderr

@@ -1,0 +1,73 @@
+name: Sift
+description: Low-noise, model-agnostic pull request reviewer built on PR-Agent. Approves only when an admin turns it on.
+author: Sift contributors
+branding:
+  icon: filter
+  color: gray-dark
+
+inputs:
+  anthropic-api-key:
+    description: API key for Anthropic models.
+    required: false
+  gemini-api-key:
+    description: API key for Gemini models.
+    required: false
+  app-id:
+    description: ID of a GitHub App Sift signs in as. With it, Sift can approve without enabling workflow approvals.
+    required: false
+  app-private-key:
+    description: Private key of that GitHub App.
+    required: false
+  github-token:
+    description: Token used when no GitHub App is set. It can approve only if "Allow GitHub Actions to create and approve pull requests" is on.
+    required: false
+    default: ${{ github.token }}
+  approvals:
+    description: "Approval mode: off, observe or on. Any other value means off. Pass the Actions variable SIFT_APPROVALS, never a value from the PR."
+    required: false
+    default: ''
+  python-version:
+    description: Python version to run Sift with.
+    required: false
+    default: '3.12'
+
+runs:
+  using: composite
+  steps:
+    - name: Create GitHub App token
+      id: app
+      if: inputs.app-id != ''
+      uses: actions/create-github-app-token@v1
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-private-key }}
+
+    - name: Work out who Sift signs in as
+      id: identity
+      shell: bash
+      env:
+        APP_SLUG: ${{ steps.app.outputs.app-slug }}
+      run: |
+        if [ -n "$APP_SLUG" ]; then
+          echo "login=${APP_SLUG}[bot]" >> "$GITHUB_OUTPUT"
+        else
+          echo "login=github-actions[bot]" >> "$GITHUB_OUTPUT"
+        fi
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install Sift
+      shell: bash
+      run: pip install "${{ github.action_path }}"
+
+    - name: Run Sift
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ steps.app.outputs.token || inputs.github-token }}
+        SIFT_BOT_LOGIN: ${{ steps.identity.outputs.login }}
+        SIFT_APPROVALS: ${{ inputs.approvals }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+      run: sift

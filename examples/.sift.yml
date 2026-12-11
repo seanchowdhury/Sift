@@ -1,0 +1,66 @@
+# Sift settings. Save as .sift.yml at the repository root.
+# Sift reads this file from the PR's base branch, so a PR cannot change the rules that judge it.
+# Every value below is the default. Unknown keys are errors.
+# Approval mode is not set here. An admin sets the SIFT_APPROVALS Actions variable (off, observe or on).
+version: 1
+
+# Models, as LiteLLM ids: <provider>/<model-id>. Anthropic and Gemini are tested.
+# These ids are examples; use any model your keys can call.
+roles:
+  # Finds candidate issues (runs PR-Agent).
+  finder: anthropic/claude-sonnet-5-5
+  # Checks each candidate against the real code. A different vendor from the finder avoids shared blind spots.
+  verifier: gemini/gemini-3.8-flash
+  # Classifies a new push when deciding whether an earlier approval still holds.
+  summarizer: gemini/gemini-3.8-flash
+
+review:
+  # quick: one finder pass. standard: two passes. deep: one pass per lens.
+  level: standard
+  # Findings posted as inline comments. The rest go into a collapsed list in the review body.
+  max_inline_findings: 5
+  # Findings below this severity never post inline. One of: blocker, major, minor, nit.
+  min_severity: minor
+  # Lenses to look through: logic, security, concurrency, api_contract.
+  lenses: [logic, security, concurrency, api_contract]
+  # Categories that are off by default (style, naming, docs, tests, speculative) can be turned on here.
+  enable: []
+
+scope:
+  # Extra ignore patterns, gitignore style. Lockfiles, build output and generated code are always ignored.
+  ignore: []
+  # Skip draft PRs. A `/sift review` comment overrides this.
+  skip_drafts: true
+  # Skip PRs opened by bots such as Dependabot.
+  skip_bots: true
+  # Skip PRs by these logins.
+  skip_authors: []
+  # Skip a PR with more reviewable files than this.
+  max_files: 100
+
+approval:
+  # Approval is refused when a finding at this severity or above survived.
+  max_severity: minor
+  # Approval is refused above this many added plus deleted lines. null removes the limit.
+  max_lines_changed: 200
+  # If set, every changed file must match one of these patterns.
+  allowed_paths: []
+  # Approval is refused when any of these patterns changes. Workflows, CODEOWNERS, .sift.yml and
+  # REVIEW.md are always protected.
+  protected_paths: []
+  # If set, only these authors can be approved.
+  allowed_authors: []
+  # If set, the PR must carry all of these labels.
+  required_labels: []
+  # When an earlier Sift approval survives a new push. Intents run identical < same_intent <
+  # small_extension < new. Join conditions with AND, OR and parentheses.
+  reuse: "diff <= same_intent AND review = pass"
+
+budget:
+  # Hard cap on model spend for one review, finder included. When it runs out the review is
+  # marked incomplete and cannot approve.
+  max_usd_per_review: 1.0
+
+check:
+  # The `sift` check fails when a finding at this severity or above survived. Use `never` to never fail.
+  fail_on: blocker

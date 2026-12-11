@@ -1,0 +1,153 @@
+"""The GitHub REST calls Sift makes."""
+
+from __future__ import annotations
+
+import base64
+import os
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+
+from sift.domain import ChangedFile, PullRequestFacts
+
+DEFAULT_API = "https://api.github.com"
+
+
+class GitHubError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(f"GitHub API {status}: {message}")
+        self.status = status
+
+
+class GitHub:
+    def __init__(self, token: str, repository: str, *, api_url: str | None = None):
+        self.repository = repository
+        self._client = httpx.Client(
+            base_url=api_url or os.environ.get("GITHUB_API_URL", DEFAULT_API),
+            transport=httpx.HTTPTransport(retries=2),
+            timeout=30.0,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "sift-review",
+            },
+        )
+
+    def _request(self, method: str, path: str, *, accept: str | None = None, **kwargs: Any) -> httpx.Response:
+        response = self._client.request(method, f"/repos/{self.repository}{path}",
+                                        headers={"Accept": accept} if accept else None, **kwargs)
+        if response.status_code >= 400:
+            try:
+                message = response.json().get("message", response.text)
+            except ValueError:
+                message = response.text
+            raise GitHubError(response.status_code, message)
+        return response
+
+    def _json(self, method: str, path: str, **kwargs: Any) -> Any:
+        response = self._request(method, path, **kwargs)
+        return response.json() if response.content else None
+
+    def _paginate(self, path: str, limit: int = 3000) -> Iterator[dict]:
+        page, seen = 1, 0
+        while True:
+            batch = self._json("GET", path, params={"per_page": 100, "page": page})
+            for item in batch:
+                yield item
+                seen += 1
+                if seen >= limit:
+                    return
+            if len(batch) < 100:
+                return
+            page += 1
+
+    def pull_request(self, number: int) -> PullRequestFacts:
+        data = self._json("GET", f"/pulls/{number}")
+        head_repo = (data["head"].get("repo") or {}).get("full_name")
+        return PullRequestFacts(
+            number=number,
+            author=data["user"]["login"],
+            author_is_bot=data["user"].get("type") == "Bot",
+            draft=bool(data.get("draft")),
+            base_repo=data["base"]["repo"]["full_name"],
+            head_repo=head_repo,
+            base_sha=data["base"]["sha"],
+            head_sha=data["head"]["sha"],
+            labels=tuple(label["name"] for label in data.get("labels") or []),
+            additions=int(data.get("additions") or 0),
+            deletions=int(data.get("deletions") or 0),
+            url=data["html_url"],
+        )
+
+    def changed_files(self, number: int) -> list[ChangedFile]:
+        return [
+            ChangedFile(path=f["filename"], status=f.get("status", "modified"),
+                        additions=int(f.get("additions") or 0), deletions=int(f.get("deletions") or 0),
+                        patch=f.get("patch"), previous_path=f.get("previous_filename"))
+            for f in self._paginate(f"/pulls/{number}/files")
+        ]
+
+    def file_text(self, path: str, ref: str) -> str | None:
+        """File contents at a ref, or None when the file does not exist there."""
+        try:
+            data = self._json("GET", f"/contents/{path}", params={"ref": ref})
+        except GitHubError as error:
+            if error.status == 404:
+                return None
+            raise
+        if not isinstance(data, dict) or data.get("type") != "file":
+            return None
+        if data.get("encoding") == "base64" and data.get("content"):
+            return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
+        return self._request("GET", f"/contents/{path}", params={"ref": ref},
+                             accept="application/vnd.github.raw").text
+
+    def compare_diff(self, base: str, head: str) -> str | None:
+        """Unified diff of `base...head` (against the merge base), or None when GitHub cannot produce it."""
+        try:
+            return self._request("GET", f"/compare/{base}...{head}", accept="application/vnd.github.diff").text
+        except GitHubError as error:
+            if error.status in (404, 406, 422):
+                return None
+            raise
+
+    def pr_commit_shas(self, number: int) -> list[str]:
+        return [c["sha"] for c in self._paginate(f"/pulls/{number}/commits", limit=250)]
+
+    def reviews(self, number: int) -> list[dict]:
+        return list(self._paginate(f"/pulls/{number}/reviews"))
+
+    def review_comments(self, number: int) -> list[dict]:
+        return list(self._paginate(f"/pulls/{number}/comments"))
+
+    def comment_reactions(self, comment_id: int) -> list[dict]:
+        return list(self._paginate(f"/pulls/comments/{comment_id}/reactions", limit=200))
+
+    def permission(self, login: str) -> str:
+        """`admin`, `maintain`, `write`, `triage`, `read` or `none`."""
+        try:
+            data = self._json("GET", f"/collaborators/{login}/permission")
+        except GitHubError as error:
+            if error.status == 404:
+                return "none"
+            raise
+        return data.get("role_name") or data.get("permission") or "none"
+
+    def create_review(self, number: int, *, commit_id: str, body: str, event: str,
+                      comments: list[dict]) -> dict:
+        payload: dict[str, Any] = {"commit_id": commit_id, "body": body, "event": event}
+        if comments:
+            payload["comments"] = comments
+        return self._json("POST", f"/pulls/{number}/reviews", json=payload)
+
+    def dismiss_review(self, number: int, review_id: int, message: str) -> None:
+        self._json("PUT", f"/pulls/{number}/reviews/{review_id}/dismissals",
+                   json={"message": message, "event": "DISMISS"})
+
+    def create_check_run(self, *, head_sha: str, name: str, conclusion: str, title: str, summary: str) -> dict:
+        return self._json("POST", "/check-runs", json={
+            "name": name, "head_sha": head_sha, "status": "completed", "conclusion": conclusion,
+            "output": {"title": title[:255], "summary": summary[:65000]},
+        })

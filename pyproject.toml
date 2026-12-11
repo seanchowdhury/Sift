@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sift-review"
+version = "0.1.0"
+description = "A low-noise, model-agnostic pull request reviewer built on PR-Agent."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+  "pr-agent==0.51.0",
+  "httpx",
+  "PyYAML",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "respx", "ruff"]
+
+[project.scripts]
+sift = "sift.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sift"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

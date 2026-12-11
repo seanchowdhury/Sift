@@ -1,0 +1,83 @@
+name: Benchmark
+
+# Reviews the benchmark PRs under each role mapping and scores the results. It costs model credits,
+# so it never runs on its own: start it from the Actions tab, or add the `benchmark:smoke` (one PR,
+# one mapping) or `benchmark:full` label to a pull request from this repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mappings:
+        description: Space-separated mapping names from benchmark/mappings.yml
+        default: sonnet-opus sonnet-sonnet sonnet-haiku haiku-sonnet
+      limit:
+        description: Review only the first N cases (empty for all)
+        default: ''
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.label.name, 'benchmark:'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: benchmark-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install .
+
+      - name: Choose what to run
+        id: plan
+        env:
+          LABEL: ${{ github.event.label.name }}
+          MAPPINGS: ${{ inputs.mappings }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          if [ "$LABEL" = "benchmark:smoke" ]; then
+            MAPPINGS="sonnet-opus"; LIMIT=1
+          elif [ "$LABEL" = "benchmark:full" ]; then
+            MAPPINGS="sonnet-opus sonnet-sonnet sonnet-haiku haiku-sonnet"; LIMIT=""
+          fi
+          args=""
+          for m in $MAPPINGS; do args="$args --only $m"; done
+          if [ -n "$LIMIT" ]; then args="$args --limit $LIMIT"; fi
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+
+      - name: Review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ARGS: ${{ steps.plan.outputs.args }}
+        # $ARGS is built above from mapping names and a number; word splitting is intended.
+        run: python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml --output results --jobs 4 $ARGS
+
+      - name: Score
+        if: always()
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          python -m benchmark.score --cases benchmark/cases.jsonl --results results \
+            --cache judgments.json --output report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results
+          path: |
+            results/
+            judgments.json
+            report.md
+          retention-days: 90

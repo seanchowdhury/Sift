@@ -4,7 +4,7 @@
 # Approval mode is not set here. An admin sets the SIFT_APPROVALS Actions variable (off, observe or on).
 version: 1
 
-# Models, as LiteLLM ids: <provider>/<model-id>. Anthropic and Gemini are tested.
+# Models, as LiteLLM ids: <provider>/<model-id>. Anthropic and Gemini are the supported v1 providers.
 # These ids are examples; use any model your keys can call.
 roles:
   # Finds candidate issues (runs PR-Agent).

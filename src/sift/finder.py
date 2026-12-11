@@ -155,6 +155,7 @@ def parse_candidates(data: object, lens: str) -> list[Candidate]:
 class FinderResult:
     candidates: list[Candidate] = field(default_factory=list)
     failed_passes: int = 0
+    completed_passes: int = 0
     unreviewed_files: set[str] = field(default_factory=set)
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -197,6 +198,7 @@ async def find(pr_url: str, config: SiftConfig, github_token: str, *, runner: Ru
                 log.error("finder pass %s wrote unreadable JSON", finder_pass.name)
                 result.failed_passes += 1
                 return
+        result.completed_passes += 1
         result.candidates.extend(parse_candidates(data, finder_pass.name))
         usage = _mapping(data.get("usage"))
         result.prompt_tokens += _int_or_none(usage.get("prompt_tokens")) or 0

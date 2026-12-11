@@ -321,3 +321,19 @@ def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approva
     assert gh.created[0]["event"] == "COMMENT"
     assert "the review budget ran out" in gh.created[0]["body"]
     assert result.check.conclusion == "neutral"
+
+
+def test_every_finder_pass_failing_says_the_pr_was_not_reviewed():
+    gh = world()
+    go(gh, [], finder=finder_returning([], failed_passes=2))
+    body = gh.created[0]["body"]
+    assert "could not review this PR" in body and "found nothing" not in body
+    assert gh.checks[0]["conclusion"] == "neutral" and gh.checks[0]["title"] == "Could not review"
+
+
+def test_some_finder_passes_failing_does_not_claim_the_pr_is_clean():
+    gh = world()
+    go(gh, [], finder=finder_returning([], failed_passes=1, completed_passes=1))
+    body = gh.created[0]["body"]
+    assert "could not finish" in body and "found nothing" not in body
+    assert gh.checks[0]["title"] == "Incomplete review"

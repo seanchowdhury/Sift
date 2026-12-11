@@ -169,3 +169,13 @@ async def test_failed_chunks_count_as_a_failed_pass():
 def test_pr_agent_cli_accepts_the_arguments_sift_passes():
     out = subprocess.run([sys.executable, "-m", "pr_agent.cli", "--help"], capture_output=True, text=True, timeout=120)
     assert "--json-output" in out.stdout + out.stderr and "--pr_url" in out.stdout + out.stderr
+
+
+@sync
+async def test_passes_that_write_a_review_count_as_completed():
+    async def runner(argv, env):
+        Path(argv[argv.index("--json-output") + 1]).write_text('{"review": {"key_issues_to_review": []}}')
+        return 0
+
+    result = await find("u", parse_config(None), "tok", runner=runner, base_env={})
+    assert result.completed_passes == 2 and result.failed_passes == 0

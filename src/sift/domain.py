@@ -181,6 +181,7 @@ class PullRequestFacts:
 @dataclass(frozen=True)
 class Coverage:
     failed_passes: int = 0
+    no_pass_completed: bool = False
     unreviewed_files: tuple[str, ...] = ()
     budget_exhausted: bool = False
     verifier_errors: int = 0
@@ -188,7 +189,9 @@ class Coverage:
     @property
     def problems(self) -> tuple[str, ...]:
         found = []
-        if self.failed_passes:
+        if self.no_pass_completed:
+            found.append("no finder pass completed")
+        elif self.failed_passes:
             found.append(f"{self.failed_passes} finder pass(es) failed")
         if self.unreviewed_files:
             found.append(f"{len(self.unreviewed_files)} file(s) not fully reviewed")

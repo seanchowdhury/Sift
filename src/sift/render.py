@@ -144,10 +144,15 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
             outside.append(finding)
 
     posted = len(triage.inline)
-    if posted:
+    if coverage.no_pass_completed:
+        headline = "Sift could not review this PR: no finder pass completed. Check the workflow logs."
+    elif posted:
         headline = f"Sift reviewed {files_reviewed} file(s) and found {posted} issue(s) worth a comment."
     elif triage.summary or triage.carried:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing new worth a comment."
+    elif not coverage.complete:
+        headline = (f"Sift reviewed {files_reviewed} file(s) but could not finish, "
+                    "so no findings does not mean the PR is clean.")
     else:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing worth a comment."
     sections = [headline]
@@ -199,7 +204,12 @@ def check_output(triage: Triage, fail_on: Severity | None, coverage: Coverage) -
     else:
         conclusion = "success"
 
-    title = f"{len(survivors)} finding(s)" if survivors else "No findings"
+    if coverage.no_pass_completed:
+        title = "Could not review"
+    elif survivors:
+        title = f"{len(survivors)} finding(s)"
+    else:
+        title = "No findings" if coverage.complete else "Incomplete review"
     lines = [title + "."]
     lines += [_one_line(f) for f in survivors]
     if not coverage.complete:

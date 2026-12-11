@@ -1,0 +1,24 @@
+name: Sift report
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install .
+      - name: Write the report to the job summary
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sift report --repo ${{ github.repository }} --days 7 >> "$GITHUB_STEP_SUMMARY"

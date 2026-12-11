@@ -157,7 +157,6 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 ## Deferred from v1
 
 - The monthly cost cap (needs state across runs). The per-review cap ships.
-- The 30 to 50 PR benchmark that picks the default model pairing.
 - Fork PRs through `pull_request_target`.
 
 ## Earlier threads (`threads.py`)
@@ -248,3 +247,7 @@ Records written before the two thread counts existed still parse, with both coun
 - One row per PR: runs, findings posted, cost, last approval action.
 
 Aggregation is a pure function over `Sequence[RunRecord]`; only artifact listing and download touch the network. `examples/report-workflow.yml` runs it weekly and writes the report to the job summary.
+
+## Benchmark (`benchmark/`)
+
+A dev-only package, not shipped in the wheel. `cases.py` picks PRs with planted bugs from Qodo's PR-Review-Bench, `runner.py` runs `run()` in dry-run mode once per role mapping and PR, and `score.py` matches findings to the known bugs with a judge model. `run()` returns the verified candidates and the triage in `RunResult` so the runner can see what each stage kept. See `benchmark/README.md`.

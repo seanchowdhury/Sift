@@ -122,6 +122,8 @@ class RunResult:
     event: str = "COMMENT"
     action: Action = NO_ACTION
     check: CheckOutput | None = None
+    verified: tuple[Verified, ...] = ()
+    triage: Triage | None = None
     plan: ThreadPlan = ThreadPlan()
 
 
@@ -354,7 +356,8 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
             triage=findings.triage if findings else None, coverage=findings.coverage if findings else Coverage(),
             action=action, check=check, threads_resolved=findings.threads_resolved if findings else 0,
             threads_still_open=findings.earlier_open if findings else 0)
-        return RunResult(record, skipped, review, event, action, check, findings.plan if findings else ThreadPlan())
+        return RunResult(record, skipped, review, event, action, check, tuple(verified),
+                         findings.triage if findings else None, findings.plan if findings else ThreadPlan())
 
     if trigger.manual and trigger.actor is not None:
         role = gh.permission(trigger.actor)

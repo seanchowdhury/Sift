@@ -1,0 +1,27 @@
+# Role mappings the benchmark compares. Model ids are LiteLLM ids, as in .sift.yml.
+# Run a subset with `--only <name>`; the Gemini mappings need GEMINI_API_KEY.
+budget_usd_per_review: 2.0
+
+mappings:
+  # This repository's own .sift.yml.
+  sonnet-opus:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  sonnet-sonnet:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: anthropic/claude-sonnet-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  sonnet-haiku:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: anthropic/claude-haiku-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  haiku-sonnet:
+    finder: anthropic/claude-haiku-5-5
+    verifier: anthropic/claude-sonnet-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  # Sift's documented default (examples/.sift.yml).
+  sonnet-gemini:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: gemini/gemini-3.8-flash
+    summarizer: gemini/gemini-3.8-flash

@@ -117,6 +117,26 @@ class TestPolicy:
         carried = make_triage(carried=[make_finding(Severity.BLOCKER)])
         assert not evaluate(triage=carried).passed
 
+    def test_earlier_findings_still_open_block_by_severity_and_count_once_per_fingerprint(self):
+        policy = {"max_severity": Severity.MAJOR}
+        open_ones = {"aaaaaaaaaaaa": Severity.MAJOR, "bbbbbbbbbbbb": Severity.MINOR}
+        result = evaluate(policy=policy, still_open=open_ones)
+        assert result.reasons == ("1 finding(s) at major or above (1 still open from an earlier review)",)
+        assert evaluate(policy=policy, still_open={"bbbbbbbbbbbb": Severity.MINOR}).passed
+
+        again = make_triage(carried=[make_finding(Severity.BLOCKER, fingerprint="aaaaaaaaaaaa")])
+        assert evaluate(policy=policy, triage=again, still_open=open_ones).reasons == (
+            "1 finding(s) at major or above (1 still open from an earlier review)",)
+
+    def test_new_and_earlier_findings_are_added_together(self):
+        result = evaluate(triage=make_triage(inline=[make_finding(Severity.MAJOR, fingerprint="n" * 12)]),
+                          still_open={"aaaaaaaaaaaa": Severity.MAJOR})
+        assert result.reasons == ("2 finding(s) at minor or above (1 still open from an earlier review)",)
+
+    def test_unreadable_threads_make_the_review_incomplete(self):
+        result = evaluate(coverage=Coverage(threads_unreadable=True))
+        assert result.reasons == ("review incomplete: earlier review threads could not be read",)
+
     def test_dismissed_findings_do_not_block(self):
         assert evaluate(triage=make_triage(dismissed=3)).passed
 

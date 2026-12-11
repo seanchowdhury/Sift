@@ -24,7 +24,7 @@ from enum import IntEnum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
 from sift import globs
-from sift.domain import Coverage, PullRequestFacts, Triage
+from sift.domain import Coverage, PullRequestFacts, Severity, Triage
 
 if TYPE_CHECKING:
     from sift.config import ApprovalPolicy
@@ -52,12 +52,20 @@ class PolicyResult:
 
 
 def evaluate_policy(pr: PullRequestFacts, files: Sequence[str], triage: Triage, policy: ApprovalPolicy,
-                    bot_login: str, coverage: Coverage) -> PolicyResult:
+                    bot_login: str, coverage: Coverage,
+                    still_open: Mapping[str, Severity] | None = None) -> PolicyResult:
+    """`still_open` maps the fingerprint of each earlier finding that is still open to its severity.
+
+    Findings the finder raised again this run join it, with their fresh severity. Each fingerprint counts once.
+    """
     reasons: list[str] = []
 
-    blocking = [f for f in triage.survivors if f.severity >= policy.max_severity]
-    if blocking:
-        reasons.append(f"{len(blocking)} finding(s) at {policy.max_severity.label} or above")
+    earlier = {**(still_open or {}), **{f.fingerprint: f.severity for f in triage.carried}}
+    earlier_blocking = sum(severity >= policy.max_severity for severity in earlier.values())
+    new_blocking = sum(f.severity >= policy.max_severity for f in triage.inline + triage.summary)
+    if new_blocking + earlier_blocking:
+        note = f" ({earlier_blocking} still open from an earlier review)" if earlier_blocking else ""
+        reasons.append(f"{new_blocking + earlier_blocking} finding(s) at {policy.max_severity.label} or above{note}")
 
     if policy.max_lines_changed is not None and pr.lines_changed > policy.max_lines_changed:
         reasons.append(f"{pr.lines_changed} lines changed, over the limit of {policy.max_lines_changed}")

@@ -132,7 +132,8 @@ def _one_line(finding: Finding) -> str:
 
 
 def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,
-                  visible: Mapping[str, frozenset[int]], approval_sha: str | None = None) -> RenderedReview:
+                  visible: Mapping[str, frozenset[int]], approval_sha: str | None = None,
+                  threads_resolved: int = 0, threads_still_open: int = 0) -> RenderedReview:
     """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves."""
     comments: list[InlineComment] = []
     outside: list[Finding] = []
@@ -171,6 +172,10 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
         sections.append(approval)
 
     notes = []
+    if threads_resolved:
+        notes.append(f"{threads_resolved} earlier finding(s) fixed and resolved")
+    if threads_still_open:
+        notes.append(f"{threads_still_open} earlier finding(s) still open")
     if triage.carried:
         notes.append(f"{triage.repeats} earlier finding(s) still present")
     if triage.dismissed:

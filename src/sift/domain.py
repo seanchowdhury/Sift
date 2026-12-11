@@ -185,6 +185,7 @@ class Coverage:
     unreviewed_files: tuple[str, ...] = ()
     budget_exhausted: bool = False
     verifier_errors: int = 0
+    threads_unreadable: bool = False
 
     @property
     def problems(self) -> tuple[str, ...]:
@@ -199,6 +200,8 @@ class Coverage:
             found.append("the review budget ran out")
         if self.verifier_errors:
             found.append(f"{self.verifier_errors} finding(s) could not be verified")
+        if self.threads_unreadable:
+            found.append("earlier review threads could not be read")
         return tuple(found)
 
     @property

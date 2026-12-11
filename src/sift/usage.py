@@ -72,6 +72,8 @@ class RunRecord:
     approval_reason: str | None
     check_conclusion: str | None
     dry_run: bool
+    threads_resolved: int = 0
+    threads_still_open: int = 0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2) + "\n"
@@ -96,6 +98,7 @@ _STRINGS = ("sift_version", "repository", "head_sha", "started_at", "finished_at
 _OPTIONAL_STRINGS = ("skip_reason", "approval_reason", "check_conclusion")
 _INTEGERS = ("pr_number", "files_reviewed", "candidates", "confirmed", "posted_inline", "in_summary", "repeats",
              "dismissed")
+_INTEGERS_ADDED_LATER = ("threads_resolved", "threads_still_open")
 
 
 def _field(data: Mapping[str, Any], name: str, kinds: type | tuple[type, ...]) -> Any:
@@ -140,6 +143,7 @@ def _parse(data: Mapping[str, Any]) -> RunRecord:
         **{name: _field(data, name, str) for name in _STRINGS},
         **{name: _field(data, name, (str, type(None))) for name in _OPTIONAL_STRINGS},
         **{name: _field(data, name, int) for name in _INTEGERS},
+        **{name: _field(data, name, int) if name in data else 0 for name in _INTEGERS_ADDED_LATER},
         trigger=_choice(data, "trigger", TRIGGER_KINDS),
         outcome=_choice(data, "outcome", OUTCOMES),
         rejected=dict(rejected),
@@ -171,7 +175,8 @@ def build_record(
     started_at: str, finished_at: str, mode: Mode, dry_run: bool, usage: Mapping[Role, RoleUsage],
     skipped: str | None = None, error: str | None = None, files_reviewed: int = 0, candidates: int = 0,
     verified: Sequence[Verified] = (), triage: Triage | None = None, coverage: Coverage = NO_COVERAGE,
-    action: Action = NO_ACTION, check: CheckOutput | None = None,
+    action: Action = NO_ACTION, check: CheckOutput | None = None, threads_resolved: int = 0,
+    threads_still_open: int = 0,
 ) -> RunRecord:
     rejections = Counter(v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
     inline = len(triage.inline) if triage else 0
@@ -187,6 +192,7 @@ def build_record(
         total_usd=round(sum(u.usd for u in usage.values()), 6), approval_mode=mode.value,
         approval_action=_ACTIONS[type(action)], approval_reason=_action_reason(action),
         check_conclusion=check.conclusion if check else None, dry_run=dry_run,
+        threads_resolved=0 if dry_run else threads_resolved, threads_still_open=threads_still_open,
     )
 
 
@@ -216,6 +222,7 @@ def render_summary(record: RunRecord) -> str:
             f"| Posted inline | {record.posted_inline} |",
             f"| Listed in the summary | {record.in_summary} |",
             f"| Repeats and dismissed | {record.repeats} and {record.dismissed} |",
+            f"| Earlier threads resolved and still open | {record.threads_resolved} and {record.threads_still_open} |",
             "",
             f"Approval ({record.approval_mode}): {record.approval_action}"
             + (f", {record.approval_reason}" if record.approval_reason else ""),

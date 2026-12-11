@@ -113,3 +113,19 @@ def test_the_summary_shows_the_outcome_findings_and_cost_per_role():
 def test_the_summary_of_a_skipped_run_gives_the_reason_without_a_findings_table():
     text = render_summary(make_record(outcome="skipped", skip_reason="draft PR", usage={}, total_usd=0.0))
     assert "draft PR" in text and "Posted inline" not in text and "Total cost: $0.0000" in text
+
+
+def test_a_record_written_before_thread_counts_existed_still_parses_with_zeros():
+    data = json.loads(make_record().to_json())
+    del data["threads_resolved"], data["threads_still_open"]
+    record = RunRecord.from_json(json.dumps(data))
+    assert (record.threads_resolved, record.threads_still_open) == (0, 0)
+
+
+def test_thread_counts_survive_a_round_trip_and_must_be_integers():
+    record = make_record(threads_resolved=2, threads_still_open=1)
+    assert RunRecord.from_json(record.to_json()) == record
+    data = json.loads(record.to_json())
+    data["threads_resolved"] = "2"
+    with pytest.raises(RecordError):
+        RunRecord.from_json(json.dumps(data))

@@ -50,10 +50,13 @@ class GitHub:
         response = self._request(method, path, **kwargs)
         return response.json() if response.content else None
 
-    def _paginate(self, path: str, limit: int = 3000) -> Iterator[dict]:
+    def _paginate(self, path: str, limit: int = 3000, *, key: str | None = None) -> Iterator[dict]:
+        """Yield items page by page. `key` names the list inside an object response, as in `{"artifacts": [...]}`."""
         page, seen = 1, 0
         while True:
             batch = self._json("GET", path, params={"per_page": 100, "page": page})
+            if key:
+                batch = batch[key]
             for item in batch:
                 yield item
                 seen += 1
@@ -151,3 +154,11 @@ class GitHub:
             "name": name, "head_sha": head_sha, "status": "completed", "conclusion": conclusion,
             "output": {"title": title[:255], "summary": summary[:65000]},
         })
+
+    def artifacts(self) -> Iterator[dict]:
+        """The repository's workflow artifacts, newest first."""
+        return self._paginate("/actions/artifacts", limit=10_000, key="artifacts")
+
+    def artifact_zip(self, artifact_id: int) -> bytes:
+        """The zip of one artifact. GitHub answers with a redirect to storage, which httpx follows without the token."""
+        return self._request("GET", f"/actions/artifacts/{artifact_id}/zip", follow_redirects=True).content

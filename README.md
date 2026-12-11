@@ -165,7 +165,7 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 - Fork PRs are skipped. Reviewing them safely needs `pull_request_target`, which Sift does not support yet.
 - Sift resolves a thread only when the verifier model quotes a line of the current code as proof of the fix. When it cannot tell, the thread stays open. It rechecks only threads whose file changed since the comment was made.
 - There is no monthly cost cap. The per-review cap works. A cap across runs needs state.
-- The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 16 PRs; Gemini mappings are not measured yet.
+- The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 50 PRs and found Sonnet finding with Opus verifying the best of them; Gemini mappings are not measured yet.
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.
 - 👎 dismisses inline comments only, and only from users with write access who are not the PR author. Findings on lines outside the diff go into the review body and cannot be dismissed.
 - The budget counts only calls that LiteLLM can price.

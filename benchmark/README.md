@@ -8,12 +8,12 @@ The cases come from [Qodo's PR-Review-Bench](https://huggingface.co/datasets/Qod
 
 Each planted issue is a functional bug or a violation of a repository rule. Sift turns style and best-practice findings off by default, so only the functional bugs count as known issues here.
 
-`cases.jsonl` holds the 2 smallest PRs of each repository that have at most 400 changed lines: 16 PRs with 48 known bugs. To rebuild it, or to build a larger set:
+`cases.jsonl` holds 50 of the 100 PRs, with 160 known bugs. PRs over 400 changed lines are skipped, and the rest are taken in rounds: the smallest remaining PR of each repository per round. A smaller `--total` is a prefix of a larger one, so earlier results stay comparable. To rebuild it:
 
 ```
 curl -sLO https://huggingface.co/datasets/Qodo/PR-Review-Bench/resolve/main/git_code_review_bench_100_w_open_prs.jsonl
 GITHUB_TOKEN=... python -m benchmark.cases --source git_code_review_bench_100_w_open_prs.jsonl \
-  --per-repo 2 --max-lines 400 --output benchmark/cases.jsonl
+  --total 50 --max-lines 400 --output benchmark/cases.jsonl
 ```
 
 ## Run it
@@ -25,10 +25,12 @@ To run it locally:
 ```
 export GITHUB_TOKEN=... ANTHROPIC_API_KEY=...      # and GEMINI_API_KEY for the Gemini mappings
 python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml \
-  --output results --only sonnet-opus --limit 2
+  --output results --only sonnet-opus --limit 2 --max-usd 1
 python -m benchmark.score --cases benchmark/cases.jsonl --results results \
   --cache judgments.json --output report.md
 ```
+
+`--max-usd` caps what the run spends on reviews. Each review reserves its per-review budget (`budget_usd_per_review` in `mappings.yml`) before it starts, so the run stops starting reviews before it could pass the cap, and exits with code 3 if the cap stopped any. The workflow caps reviews at $31 and the judge at $4.
 
 The runner runs Sift unchanged, in dry-run mode, with two exceptions. The config comes from the mapping instead of the PR's base branch, and earlier reviews on the PR are hidden. Its GitHub client refuses any write. It writes one JSON file per mapping and PR, and skips pairs that already have a file, so an interrupted run resumes where it stopped.
 

@@ -16,6 +16,7 @@ import os
 import re
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -123,8 +124,34 @@ def outcome_path(output: Path, mapping: RoleMap, case: Case) -> Path:
     return output / mapping.name / (re.sub(r"[^\w.-]+", "_", case.id) + ".json")
 
 
+@dataclass
+class SpendCap:
+    """A limit on what one run spends on reviews.
+
+    Each review reserves its per-review budget before it starts and settles at its real cost, so the
+    run stops starting reviews before reserved plus spent could pass the limit. A review can still pass
+    its own budget by the cost of its last finder pass, which is checked only after it returns.
+    """
+
+    limit_usd: float
+    spent_usd: float = 0.0
+    reserved_usd: float = 0.0
+    refused: int = 0
+
+    def reserve(self, usd: float) -> bool:
+        if self.spent_usd + self.reserved_usd + usd > self.limit_usd:
+            self.refused += 1
+            return False
+        self.reserved_usd += usd
+        return True
+
+    def settle(self, reserved_usd: float, actual_usd: float) -> None:
+        self.reserved_usd -= reserved_usd
+        self.spent_usd += actual_usd
+
+
 async def run_all(mappings: Sequence[RoleMap], cases: Sequence[Case], output: Path, token: str, budget_usd: float,
-                  jobs: int) -> None:
+                  jobs: int, cap: SpendCap) -> None:
     gate = asyncio.Semaphore(jobs)
 
     async def one(mapping: RoleMap, case: Case) -> None:
@@ -132,7 +159,10 @@ async def run_all(mappings: Sequence[RoleMap], cases: Sequence[Case], output: Pa
         if path.exists():
             return
         async with gate:
+            if not cap.reserve(budget_usd):
+                return
             outcome = await review(mapping, case, token, budget_usd)
+            cap.settle(budget_usd, outcome.usd)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(outcome.to_json(), encoding="utf-8")
         status = outcome.error or outcome.skipped or f"{len(outcome.posted)} posted"
@@ -149,6 +179,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--only", action="append", help="run only this mapping (repeatable)")
     parser.add_argument("--limit", type=int, help="run only the first N cases")
     parser.add_argument("--jobs", type=int, default=3, help="reviews running at once")
+    parser.add_argument("--max-usd", type=float, required=True,
+                        help="stop starting reviews before this run's review spend could pass this many USD")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s %(message)s")
 
@@ -159,7 +191,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"unknown mapping(s): {', '.join(sorted(unknown))}")
         mappings = [m for m in mappings if m.name in args.only]
     cases = read_cases(args.cases)[:args.limit]
-    asyncio.run(run_all(mappings, cases, args.output, os.environ["GITHUB_TOKEN"], budget_usd, args.jobs))
+    cap = SpendCap(args.max_usd)
+    asyncio.run(run_all(mappings, cases, args.output, os.environ["GITHUB_TOKEN"], budget_usd, args.jobs, cap))
+    print(f"review spend this run: ${cap.spent_usd:.2f} of ${args.max_usd:.2f}", flush=True)
+    if cap.refused:
+        print(f"the spend cap stopped {cap.refused} review(s); rerun with a higher --max-usd to finish", flush=True)
+        return 3
     return 0
 
 

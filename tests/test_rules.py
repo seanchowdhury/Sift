@@ -13,7 +13,7 @@ from sift.render import check_output, finding_text
 from sift.run import Settings, Trigger, run
 from sift.threads import earlier_thread
 from sift.triage import fingerprint_marker, triage
-from sift.verify import parse_verdict
+from sift.verify import parse_verdict, rule_names
 
 RULES = """# Review rules
 
@@ -35,10 +35,12 @@ def test_a_rules_pass_runs_only_when_the_base_branch_has_a_review_md():
 def test_a_finding_that_cites_a_real_rule_is_confirmed_with_the_rule_name():
     verdict = parse_verdict({**ANSWER, "rule": "  **domain objects never IMPORT infrastructure** "}, FILE, RULES)
     assert isinstance(verdict, Confirmed) and verdict.category is Category.RULE
-    assert verdict.rule == "domain objects never IMPORT infrastructure"
+    assert verdict.rule == RULE
 
 
-@pytest.mark.parametrize("rule", [None, "", "Dom", "Services are stateless"])
+@pytest.mark.parametrize("rule", [None, "", "Services are stateless", "domain", "import", "Review rules",
+                                  "Modules under `domain/` must not import from `infra/`.",
+                                  "Domain objects never import"])
 def test_a_rule_finding_without_a_rule_from_review_md_is_rejected(rule):
     verdict = parse_verdict({**ANSWER, "rule": rule}, FILE, RULES)
     assert isinstance(verdict, Rejected) and verdict.kind == "unsure"
@@ -142,3 +144,5 @@ def test_this_repositorys_review_md_gives_rules_and_hides_its_examples():
     guidance = parse_config(None, (Path(__file__).parent.parent / "REVIEW.md").read_text()).guidance
     assert "## Third-party actions are pinned" in guidance
     assert "Aggregates" not in guidance and "<!--" not in guidance
+    names = set(rule_names(guidance).values())
+    assert len(names) == 13 and "Jobs have a timeout" in names and "Python" not in names

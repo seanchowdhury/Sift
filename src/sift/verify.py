@@ -48,7 +48,7 @@ RULES = """The team's rules (REVIEW.md on the base branch):
 
 A finding that the changed code breaks one of these rules is worth a human's time even when it is about design,
 structure or style. Confirm it only when the code shown really breaks the rule, with category "rule" and "rule" set
-to the rule's name exactly as written above. Use "rule": null for every other finding."""
+to the rule's `##` heading exactly as written above. Use "rule": null for every other finding."""
 
 
 def numbered_window(text: str, start: int, end: int, context: int = CONTEXT_LINES) -> str:
@@ -81,11 +81,19 @@ def quote_in_file(evidence: str, file_text: str) -> bool:
     return len(quote) >= 4 and any(c.isalnum() for c in quote) and quote in _squash(file_text)
 
 
+_RULE_HEADING = re.compile(r"^##[ \t]+(.+?)[ \t#]*$", re.MULTILINE)
+
+
+def rule_names(guidance: str) -> dict[str, str]:
+    """REVIEW.md's rules: each `##` heading, keyed by its case-folded, whitespace-squashed text."""
+    return {_squash(h).casefold(): _squash(h) for h in _RULE_HEADING.findall(guidance)}
+
+
 def cited_rule(answer: Mapping, guidance: str) -> str | None:
-    """The rule name the verifier cited, when REVIEW.md contains it (ignoring case and whitespace)."""
+    """The `##` heading the verifier cited, as REVIEW.md writes it. None unless it names a whole heading."""
     rule = answer.get("rule")
     name = _squash(rule).strip("*#` ") if isinstance(rule, str) else ""
-    return name if len(name) >= 4 and name.casefold() in _squash(guidance).casefold() else None
+    return rule_names(guidance).get(name.casefold())
 
 
 def parse_verdict(answer: Mapping, file_text: str, guidance: str = "") -> Verdict:

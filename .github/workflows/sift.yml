@@ -31,5 +31,4 @@ jobs:
       - uses: ./
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
           approvals: 'off'

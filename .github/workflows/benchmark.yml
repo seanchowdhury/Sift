@@ -13,11 +13,16 @@ on:
       limit:
         description: Review only the first N cases (empty for all)
         default: ''
+      fresh:
+        description: Ignore results from earlier runs on this branch
+        type: boolean
+        default: false
   pull_request:
     types: [labeled]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   benchmark:
@@ -53,6 +58,24 @@ jobs:
           for m in $MAPPINGS; do args="$args --only $m"; done
           if [ -n "$LIMIT" ]; then args="$args --limit $LIMIT"; fi
           echo "args=$args" >> "$GITHUB_OUTPUT"
+
+      # The runner skips (mapping, PR) pairs that already have a result, so picking up the newest
+      # results from this branch makes a rerun finish what an earlier run started, or only rescore.
+      - name: Reuse results from the last run on this branch
+        if: inputs.fresh != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" --workflow benchmark.yml --branch "$BRANCH" \
+                        --status completed --limit 10 --json databaseId -q '.[].databaseId'); do
+            if gh run download "$id" -R "$GITHUB_REPOSITORY" -n benchmark-results -D previous 2>/dev/null; then
+              echo "reusing results from run $id"
+              cp -r previous/results . 2>/dev/null || true
+              cp previous/judgments.json . 2>/dev/null || true
+              break
+            fi
+          done
 
       - name: Review
         env:

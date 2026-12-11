@@ -80,6 +80,19 @@ def _judge_prompt(case: Case, f: Finding) -> str:
             f"  body: {f.body}\n\nWhich known defect, if any, does the finding describe?")
 
 
+JUDGE_ATTEMPTS = 3
+
+
+async def _ask_judge(client: ModelClient, judge_model: str, prompt: str) -> dict:
+    """The judge's JSON answer. A reply with no JSON object is asked again; the last failure propagates."""
+    for _ in range(JUDGE_ATTEMPTS - 1):
+        try:
+            return await client.complete_json("verifier", judge_model, JUDGE_SYSTEM, prompt)
+        except ValueError:
+            pass
+    return await client.complete_json("verifier", judge_model, JUDGE_SYSTEM, prompt)
+
+
 async def judge_finding(client: ModelClient, judge_model: str, cache: JudgmentCache, case: Case,
                         f: Finding) -> str | None:
     """The id of the known issue `f` describes, or None. Calls the judge only when a known issue shares the path."""
@@ -87,7 +100,7 @@ async def judge_finding(client: ModelClient, judge_model: str, cache: JudgmentCa
         return None
     key = cache.key(judge_model, case.id, f)
     if key not in cache.entries:
-        reply = await client.complete_json("verifier", judge_model, JUDGE_SYSTEM, _judge_prompt(case, f))
+        reply = await _ask_judge(client, judge_model, _judge_prompt(case, f))
         answer = reply.get("issue")
         cache.entries[key] = answer if answer in {i.id for i in case.issues} else None
     return cache.entries[key]

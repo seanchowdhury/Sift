@@ -180,3 +180,10 @@ def test_the_cli_scores_a_results_directory_and_reports_judge_spend(tmp_path: Pa
                  "--output", str(out)], make_client=client) == 0
     assert "| good |" in out.read_text()
     assert "judge spend: $0.0100" in capsys.readouterr().out
+
+
+def test_a_judge_reply_without_json_is_asked_again():
+    replies = iter([ValueError("the model reply had no JSON object"), {"issue": "a", "reason": "r"}])
+    judge = FakeModel(lambda *_: next(replies))
+    assert asyncio.run(judge_finding(judge, "j/m", JudgmentCache(None), CASE, finding())) == "a"
+    assert len(judge.calls) == 2

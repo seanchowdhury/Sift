@@ -95,6 +95,8 @@ class RunResult:
     event: str = "COMMENT"
     action: Action = NO_ACTION
     check: CheckOutput | None = None
+    verified: tuple[Verified, ...] = ()
+    triage: Triage | None = None
 
 
 def trigger_kind(trigger: Trigger) -> TriggerKind:
@@ -205,7 +207,8 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
             files_reviewed=findings.files_reviewed if findings else 0, candidates=candidates, verified=verified,
             triage=findings.triage if findings else None, coverage=findings.coverage if findings else Coverage(),
             action=action, check=check)
-        return RunResult(record, skipped, review, event, action, check)
+        return RunResult(record, skipped, review, event, action, check, tuple(verified),
+                         findings.triage if findings else None)
 
     if trigger.manual and trigger.actor is not None:
         role = gh.permission(trigger.actor)

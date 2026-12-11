@@ -1,0 +1,52 @@
+# Sift benchmark
+
+The benchmark compares model role mappings on pull requests with known bugs. For each mapping it reports how many known bugs Sift found, how many findings matched no known bug, what the review cost and how long it took.
+
+## The cases
+
+The cases come from [Qodo's PR-Review-Bench](https://huggingface.co/datasets/Qodo/PR-Review-Bench). Its 100 PRs are real merged PRs from eight open source repositories, re-opened under the public `agentic-review-benchmarks` organization with bugs planted in them. Each PR lists its planted issues.
+
+Each planted issue is a functional bug or a violation of a repository rule. Sift turns style and best-practice findings off by default, so only the functional bugs count as known issues here.
+
+`cases.jsonl` holds the 2 smallest PRs of each repository that have at most 400 changed lines: 16 PRs with 48 known bugs. To rebuild it, or to build a larger set:
+
+```
+curl -sLO https://huggingface.co/datasets/Qodo/PR-Review-Bench/resolve/main/git_code_review_bench_100_w_open_prs.jsonl
+GITHUB_TOKEN=... python -m benchmark.cases --source git_code_review_bench_100_w_open_prs.jsonl \
+  --per-repo 2 --max-lines 400 --output benchmark/cases.jsonl
+```
+
+## Run it
+
+The usual way is the **Benchmark** workflow. Each run starts from the results of the last run on its branch, so a rerun finishes an interrupted run or only rescores; tick `fresh` to start over. Add the `benchmark:smoke` label to a PR to review 1 PR with 1 mapping, or `benchmark:full` to review every case with every Anthropic mapping. You can also start it from the Actions tab and name the mappings and a case limit. The report is on the run's summary page, and the raw results are in the `benchmark-results` artifact.
+
+To run it locally:
+
+```
+export GITHUB_TOKEN=... ANTHROPIC_API_KEY=...      # and GEMINI_API_KEY for the Gemini mappings
+python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml \
+  --output results --only sonnet-opus --limit 2
+python -m benchmark.score --cases benchmark/cases.jsonl --results results \
+  --cache judgments.json --output report.md
+```
+
+The runner runs Sift unchanged, in dry-run mode, with two exceptions. The config comes from the mapping instead of the PR's base branch, and earlier reviews on the PR are hidden. Its GitHub client refuses any write. It writes one JSON file per mapping and PR, and skips pairs that already have a file, so an interrupted run resumes where it stopped.
+
+The scorer asks a judge model (`anthropic/claude-sonnet-5-5` by default) which known bug each finding describes. It skips the call when no known bug is in the finding's file. Answers are cached in `judgments.json`, so scoring again costs nothing.
+
+## Read the report
+
+| Column | Meaning |
+| --- | --- |
+| Recall | Known bugs described by a posted finding, inline or in the collapsed list. |
+| Inline recall | Known bugs described by an inline comment. |
+| Candidate recall | Known bugs described by any finder candidate, before the verifier. The gap to Recall is what the verifier threw away. |
+| Precision | Posted findings that describe a known bug, over all posted findings. |
+| Unmatched/PR | Posted findings per PR that describe no known bug. Some may be real bugs the dataset does not list, so this is an upper bound on noise. |
+| USD, seconds | Model cost from Sift's run record, and wall time of the whole review. |
+
+A failed or skipped review counts as finding nothing. Each pair runs once, so small differences between mappings are within run-to-run noise.
+
+## Add a mapping
+
+Add an entry to `mappings.yml` and pass its name with `--only`, or in the workflow's `mappings` input.

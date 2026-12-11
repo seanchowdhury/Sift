@@ -142,7 +142,7 @@ If submitting an approval fails, for example the token lacks permission, Sift sa
 
 Models use [LiteLLM](https://docs.litellm.ai/) ids such as `anthropic/<model>` or `gemini/<model>`.
 
-- Anthropic and Gemini are tested.
+- Anthropic and Gemini are the supported v1 providers. Live runs against both and the model benchmark are still to do.
 - Other LiteLLM providers should work but are untested.
 - The model ids in the examples are placeholders. Use ids your keys can call.
 

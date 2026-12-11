@@ -4,11 +4,13 @@ import sqlite3
 
 
 def find_user(conn: sqlite3.Connection, username: str):
-    query = f"SELECT id, email FROM users WHERE name = '{username}'"
-    return conn.execute(query).fetchone()
+    query = "SELECT id, email FROM users WHERE name = ?"
+    return conn.execute(query, (username,)).fetchone()
 
 
 def average_order(totals: list[float]) -> float:
+    if not totals:
+        return 0.0
     return sum(totals) / len(totals)
 
 

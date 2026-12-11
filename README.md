@@ -150,7 +150,7 @@ If submitting an approval fails, for example the token lacks permission, Sift sa
 
 Models use [LiteLLM](https://docs.litellm.ai/) ids such as `anthropic/<model>` or `gemini/<model>`.
 
-- Anthropic and Gemini are the supported v1 providers. Live runs against both and the model benchmark are still to do.
+- Anthropic and Gemini are the supported v1 providers. Live runs against Gemini are still to do.
 - Other LiteLLM providers should work but are untested.
 - The model ids in the examples are placeholders. Use ids your keys can call.
 
@@ -162,7 +162,7 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 - Fork PRs are skipped. Reviewing them safely needs `pull_request_target`, which Sift does not support yet.
 - Sift does not resolve its own comments when the lines are fixed. That needs GraphQL review threads.
 - There is no monthly cost cap. The per-review cap works. A cap across runs needs state.
-- The default model pairing is a starting point. A 30 to 50 PR benchmark has not been run.
+- The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 16 PRs; Gemini mappings are not measured yet.
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.
 - 👎 dismisses inline comments only, and only from users with write access who are not the PR author. Findings on lines outside the diff go into the review body and cannot be dismissed.
 - The budget counts only calls that LiteLLM can price.

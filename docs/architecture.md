@@ -11,6 +11,7 @@ event (pull_request | issue_comment "/sift review")
   -> find      PR-Agent `review` per lens group, publishing off, --json-output
   -> verify    one verifier call per candidate; evidence quote must exist in the file
   -> triage    merge duplicates, drop repeats of earlier Sift comments and 👎 ones, rank, cap
+  -> threads   recheck Sift's earlier inline threads; resolve the fixed ones, reopen the ones that came back
   -> approve   policy check; on a new push, stateless reuse check of an earlier Sift approval
   -> publish   one GitHub review (inline findings + collapsed summary) and a `sift` check run
 ```
@@ -91,10 +92,11 @@ class Mode(StrEnum): OFF, OBSERVE, ON
 class PolicyResult: passed: bool; reasons: tuple[str, ...]  # reasons it failed, empty if passed
 
 def evaluate_policy(pr: PullRequestFacts, files: Sequence[str], triage: Triage,
-                    policy: ApprovalPolicy, bot_login: str) -> PolicyResult
+                    policy: ApprovalPolicy, bot_login: str, coverage: Coverage,
+                    still_open: Mapping[str, Severity] | None = None) -> PolicyResult
 ```
 
-The policy fails when any of these hold: a finding at `approval.max_severity` or above survived; lines changed exceed `max_lines_changed`; a file is outside `allowed_paths`; a file matches a protected path (built-in list plus the repo's own); the author is not in `allowed_authors`; a required label is missing; the author is Sift's own bot; the review was incomplete (a finder pass failed, files went unreviewed, or the budget ran out).
+The policy fails when any of these hold: a finding at `approval.max_severity` or above survived, or an earlier one is still open (see Earlier threads); lines changed exceed `max_lines_changed`; a file is outside `allowed_paths`; a file matches a protected path (built-in list plus the repo's own); the author is not in `allowed_authors`; a required label is missing; the author is Sift's own bot; the review was incomplete (a finder pass failed, files went unreviewed, or the budget ran out).
 
 ### Approval across pushes
 
@@ -145,18 +147,53 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `llm.py` | LiteLLM calls, JSON extraction, per-review budget | boundary |
 | `verify.py` | verifier prompt and verdict parse into `Verdict` | prompt + parse pure |
 | `triage.py` | dedupe, fingerprints, rank, cap | yes |
+| `threads.py` | earlier Sift threads: recheck prompt and parse, the plan to resolve, reopen or keep | yes |
 | `approval.py` | policy, reuse rule, intent prompt, `decide` | yes except the intent call |
 | `render.py` | review body, inline comments, check run text | yes |
-| `github.py` | the REST calls Sift makes | boundary |
+| `github.py` | the REST and GraphQL calls Sift makes | boundary |
 | `run.py` | the one orchestration shell | no |
 | `__main__.py` | read the Actions event and env, call `run` | boundary |
 
 ## Deferred from v1
 
-- Resolving Sift's own comments when their lines are fixed (needs GraphQL review threads).
 - The monthly cost cap (needs state across runs). The per-review cap ships.
 - The 30 to 50 PR benchmark that picks the default model pairing.
 - Fork PRs through `pull_request_target`.
+
+## Earlier threads (`threads.py`)
+
+On each run Sift reads its own inline review threads through GraphQL and decides what to do with each. A thread is Sift's when its first comment is one of the bot's review comments and carries a `<!-- sift:fp=... -->` marker.
+
+```python
+@dataclass(frozen=True)
+class EarlierThread:
+    thread_id: str; comment_id: int; fingerprint: str; severity: Severity   # severity from the "**Major** ·" badge
+    path: str; line: int; commit: str; finding_text: str; diff_hunk: str      # unreadable badge -> BLOCKER
+    state: Literal["open", "resolved_by_sift", "resolved_by_person", "resolved_ignored"]
+
+Recheck = Fixed(reason, evidence) | StillPresent(reason) | Unclear(reason)
+ThreadAction = Resolve(thread, reply) | Reopen(thread, reply)
+@dataclass(frozen=True)
+class ThreadPlan: actions: tuple[ThreadAction, ...]; still_open: tuple[EarlierThread, ...]; fixed: int
+def plan(threads, refound: set[str], rechecks: Mapping[str, Recheck], head_sha: str) -> ThreadPlan
+```
+
+A resolved thread is `resolved_by_person` when a user with write access who is neither the PR author nor Sift resolved it. That is a dismissal, like a 👎: its fingerprint joins the `dismissed` set and nothing blocks. A thread resolved by the PR author, or by a user without write access, is `resolved_ignored`. It still counts for approval, so an author cannot silence a finding that blocks their own PR. Sift does not touch it.
+
+Rules in `plan`:
+
+1. `resolved_by_person`: skipped.
+2. `resolved_by_sift`: if the finder found it again this run, Sift unresolves it, replies "This is back in `<sha7>`." and counts it as open. Otherwise it is left alone and does not count.
+3. `open` or `resolved_ignored`, found again this run: still open, no action, no model call.
+4. `open` or `resolved_ignored`, not found again: the recheck decides. `Fixed` resolves an `open` thread with the reply "Fixed in `<sha7>`: `<reason>`" (a `resolved_ignored` thread only stops counting). `StillPresent`, `Unclear` and no recheck leave it open, with no reply.
+
+Which threads get a recheck: those whose file appears in `compare(thread.commit, head)`. If the thread was made on the head commit, nothing changed and it is not rechecked. If GitHub cannot compare (the commit is gone after a force-push), it is rechecked. A file missing at the head counts as fixed without a model call, unless the compare diff shows it renamed.
+
+The recheck is one `verifier` role call per thread, charged to the review budget. The prompt holds Sift's earlier text, the code as it was (`diff_hunk`), and the current file (whole if up to 300 lines, else a numbered window of 60 lines each side). The code and the finding are untrusted. The answer is `{"status": "fixed"|"present"|"unsure", "evidence", "reason"}`, and `fixed` counts only when the evidence line exists in the current file. A budget error or any failed call is `Unclear`.
+
+Approval counts each earlier finding once, by fingerprint: the threads still open, plus the findings the finder raised again (their severity is fresh). Both count against `approval.max_severity`, so an earlier blocker blocks approval even if this run's finder missed it. If GraphQL cannot be read, the review is marked incomplete ("earlier review threads could not be read") and approval fails safe. `check_output` is unchanged.
+
+Replies pass through the same cleaning as other model text, so they cannot ping people or forge hidden markers. Sift applies thread actions before it posts the review, and logs a warning and goes on if one fails. A dry run computes the plan and applies nothing.
 
 ## Usage tracking
 
@@ -189,7 +226,11 @@ class RunRecord:                          # schema_version 1, serialized with to
     approval_mode: str; approval_action: str; approval_reason: str | None
     check_conclusion: str | None
     dry_run: bool
+    threads_resolved: int = 0             # earlier threads Sift resolved as fixed (0 on a dry run)
+    threads_still_open: int = 0           # earlier findings still counting for approval
 ```
+
+Records written before the two thread counts existed still parse, with both counts 0.
 
 `Budget` owns the accounting: each charge names its role, model, tokens and cost, so the limit and the record read one ledger. `run` returns the record in `RunResult`; it is built by a pure function from the run's values.
 

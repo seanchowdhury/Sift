@@ -19,6 +19,7 @@ from sift.github import GitHub
 from sift.llm import LiteLLMClient
 from sift.report import build_report
 from sift.run import RunResult, Settings, Trigger, run, trigger_kind, utc_now
+from sift.threads import Resolve, ThreadPlan
 from sift.usage import RunRecord, error_record, render_summary
 
 PR_EVENT_ACTIONS = frozenset({"opened", "synchronize", "ready_for_review", "reopened"})
@@ -57,9 +58,16 @@ def format_dry_run(result: RunResult) -> str:
         where = f"{comment.path}:{comment.start_line}-{comment.line}" if comment.start_line else \
             f"{comment.path}:{comment.line}"
         lines += ["", f"--- inline comment on {where} ---", comment.body]
+    lines += ["", "=== Earlier threads ===", *_thread_lines(result.plan)]
     lines += ["", f"=== Approval decision ===\n{result.action}",
               "", f"=== Check run ===\n{result.check.conclusion}: {result.check.summary}"]
     return "\n".join(lines) + "\n"
+
+
+def _thread_lines(plan: ThreadPlan) -> list[str]:
+    lines = [f"{'resolve' if isinstance(a, Resolve) else 'reopen'} {a.thread.path}:{a.thread.line}: {a.reply}"
+             for a in plan.actions]
+    return lines + [f"{len(plan.still_open)} earlier finding(s) still open"]
 
 
 def record_path(env: Mapping[str, str]) -> Path:

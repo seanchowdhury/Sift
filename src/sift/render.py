@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -63,7 +63,7 @@ def anchor(span: Span, visible: frozenset[int]) -> tuple[int, int | None] | None
     return shown[0], None
 
 
-def _clean(text: str) -> str:
+def clean(text: str) -> str:
     """Keep model text from pinging people or forging Sift's hidden markers."""
     return _MENTION.sub("@​", text.replace("<!--", "&lt;!--"))
 
@@ -79,10 +79,10 @@ def _badge(severity: Severity) -> str:
 
 def finding_text(finding: Finding, *, dismissible: bool) -> str:
     candidate = finding.candidate
-    parts = [f"**{_badge(finding.severity)}** · {_clean(candidate.title)}", _clean(candidate.body)]
+    parts = [f"**{_badge(finding.severity)}** · {clean(candidate.title)}", clean(candidate.body)]
     if candidate.suggestion:
         fence = _fence(candidate.suggestion)
-        parts.append(f"<details><summary>Suggested change</summary>\n\n{fence}\n{_clean(candidate.suggestion)}"
+        parts.append(f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
                      f"\n{fence}\n</details>")
     found_by = ", ".join((candidate.lens, *finding.also_found_by))
     hint = " React with 👎 to dismiss this finding." if dismissible else ""
@@ -127,13 +127,20 @@ def _marker_for(action: Action, approval_sha: str | None) -> str:
     return approval_marker(approval_sha) if approval_sha else ""
 
 
-def _one_line(finding: Finding) -> str:
-    return f"- **{_badge(finding.severity)}** `{finding.span}` · {_clean(finding.candidate.title)}"
+def one_line(finding: Finding) -> str:
+    return f"- **{_badge(finding.severity)}** `{finding.span}` · {clean(finding.candidate.title)}"
 
 
 def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,
-                  visible: Mapping[str, frozenset[int]], approval_sha: str | None = None) -> RenderedReview:
-    """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves."""
+                  visible: Mapping[str, frozenset[int]], approval_sha: str | None = None,
+                  threads_resolved: int = 0, threads_unresolved: int = 0,
+                  earlier_open: Sequence[str] = ()) -> RenderedReview:
+    """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
+
+    `threads_resolved` counts fixed threads Sift resolved, `threads_unresolved` fixed ones it could not resolve, and
+    `earlier_open` holds one markdown line per earlier finding that still counts, so this review shows the whole
+    current state and Sift can hide its older reviews.
+    """
     comments: list[InlineComment] = []
     outside: list[Finding] = []
     for finding in triage.inline:
@@ -148,7 +155,7 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
         headline = "Sift could not review this PR: no finder pass completed. Check the workflow logs."
     elif posted:
         headline = f"Sift reviewed {files_reviewed} file(s) and found {posted} issue(s) worth a comment."
-    elif triage.summary or triage.carried:
+    elif triage.summary or triage.carried or earlier_open:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing new worth a comment."
     elif not coverage.complete:
         headline = (f"Sift reviewed {files_reviewed} file(s) but could not finish, "
@@ -163,7 +170,15 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
             for f in outside))
     if triage.summary:
         sections.append(f"<details><summary>{len(triage.summary)} more finding(s) not posted inline</summary>\n\n"
-                        + "\n".join(_one_line(f) for f in triage.summary) + "\n\n</details>")
+                        + "\n".join(one_line(f) for f in triage.summary) + "\n\n</details>")
+    open_now = [one_line(f) for f in triage.inline] + list(earlier_open)
+    if open_now:
+        parts = [f"**{len(open_now)} open finding(s) to address**"]
+        if triage.inline:
+            parts.append("New in this review:\n" + "\n".join(one_line(f) for f in triage.inline))
+        if earlier_open:
+            parts.append(f"{len(earlier_open)} earlier finding(s) still open:\n" + "\n".join(earlier_open))
+        sections.append("\n\n".join(parts))
     if coverage.problems:
         sections.append("**This review is incomplete:** " + "; ".join(coverage.problems) + ".")
     approval = _approval_text(action)
@@ -171,8 +186,11 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
         sections.append(approval)
 
     notes = []
-    if triage.carried:
-        notes.append(f"{triage.repeats} earlier finding(s) still present")
+    if threads_resolved:
+        notes.append(f"{threads_resolved} earlier finding(s) fixed and resolved")
+    if threads_unresolved:
+        notes.append(f"{threads_unresolved} earlier finding(s) fixed, but Sift could not resolve their threads "
+                     "(the token needs `contents: write`)")
     if triage.dismissed:
         notes.append(f"{triage.dismissed} dismissed")
     if triage.rejected:
@@ -211,7 +229,7 @@ def check_output(triage: Triage, fail_on: Severity | None, coverage: Coverage) -
     else:
         title = "No findings" if coverage.complete else "Incomplete review"
     lines = [title + "."]
-    lines += [_one_line(f) for f in survivors]
+    lines += [one_line(f) for f in survivors]
     if not coverage.complete:
         lines.append("Incomplete review: " + "; ".join(coverage.problems) + ".")
     return CheckOutput(conclusion, title, "\n".join(lines))

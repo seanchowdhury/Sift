@@ -35,7 +35,7 @@ def test_the_bench_client_serves_the_mapping_config_hides_history_and_refuses_wr
     gh._client._transport = httpx.MockTransport(handler)
     assert gh.file_text(CONFIG_PATH, "sha") == "version: 1\n"
     assert gh.file_text(GUIDANCE_PATH, "sha") is None
-    assert gh.reviews(7) == [] and gh.review_comments(7) == []
+    assert gh.reviews(7) == [] and gh.review_comments(7) == [] and gh.review_threads(7) == []
     with pytest.raises(RuntimeError, match="never writes"):
         gh.create_check_run(head_sha="s", name="sift", conclusion="neutral", title="t", summary="s")
     assert seen == []

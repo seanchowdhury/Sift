@@ -101,3 +101,67 @@ def test_dismiss_review_uses_the_dismissals_endpoint(gh):
     route = mock.put(f"/repos/{REPO}/pulls/7/reviews/55/dismissals").respond(json={})
     client.dismiss_review(7, 55, "why")
     assert json.loads(route.calls[0].request.content) == {"message": "why", "event": "DISMISS"}
+
+
+def graphql_page(nodes, *, more=False, cursor=None):
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": more, "endCursor": cursor}, "nodes": nodes}}}}}
+
+
+def test_review_threads_queries_the_first_comment_and_follows_the_cursor(gh):
+    client, mock = gh
+    route = mock.post("/graphql")
+    route.side_effect = [httpx.Response(200, json=graphql_page([{"id": "T1"}], more=True, cursor="c1")),
+                         httpx.Response(200, json=graphql_page([{"id": "T2"}]))]
+    assert [t["id"] for t in client.review_threads(7)] == ["T1", "T2"]
+    first, second = (json.loads(call.request.content) for call in route.calls)
+    assert first["variables"] == {"owner": "acme", "name": "widgets", "number": 7, "after": None}
+    assert second["variables"]["after"] == "c1"
+    for field in ("reviewThreads(first: 100", "isResolved", "isOutdated", "originalLine", "resolvedBy { login }",
+                  "comments(first: 1)", "databaseId", "diffHunk", "originalCommit { oid }"):
+        assert field in first["query"]
+    assert route.calls[0].request.headers["Authorization"] == "Bearer tok"
+
+
+def test_graphql_errors_in_a_200_answer_raise(gh):
+    client, mock = gh
+    mock.post("/graphql").respond(200, json={"data": None, "errors": [{"message": "Resource not accessible"}]})
+    with pytest.raises(GitHubError, match="Resource not accessible"):
+        client.review_threads(7)
+
+
+def test_a_missing_pull_request_and_http_errors_raise(gh):
+    client, mock = gh
+    route = mock.post("/graphql")
+    route.side_effect = [httpx.Response(200, json={"data": {"repository": {"pullRequest": None}}}),
+                         httpx.Response(502, text="bad gateway")]
+    with pytest.raises(GitHubError, match="not found"):
+        client.review_threads(7)
+    with pytest.raises(GitHubError) as caught:
+        client.review_threads(7)
+    assert caught.value.status == 502
+
+
+def test_the_graphql_endpoint_comes_from_the_environment_when_no_api_url_is_given(monkeypatch):
+    monkeypatch.setenv("GITHUB_GRAPHQL_URL", "https://ghe.test/api/graphql")
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post("https://ghe.test/api/graphql").respond(json=graphql_page([]))
+        assert GitHub("tok", REPO).review_threads(7) == []
+        assert route.called
+
+
+def test_resolve_and_unresolve_send_the_thread_id_through_their_mutations(gh):
+    client, mock = gh
+    route = mock.post("/graphql").respond(json={"data": {"thread": {}}})
+    client.resolve_thread("T1")
+    client.unresolve_thread("T1")
+    resolve, unresolve = (json.loads(call.request.content) for call in route.calls)
+    assert "resolveReviewThread(input: {threadId: $id})" in resolve["query"] and resolve["variables"] == {"id": "T1"}
+    assert "unresolveReviewThread(input: {threadId: $id})" in unresolve["query"]
+
+
+def test_reply_to_comment_posts_to_the_replies_endpoint(gh):
+    client, mock = gh
+    route = mock.post(f"/repos/{REPO}/pulls/7/comments/55/replies").respond(json={"id": 9})
+    client.reply_to_comment(7, 55, "Fixed.")
+    assert json.loads(route.calls[0].request.content) == {"body": "Fixed."}

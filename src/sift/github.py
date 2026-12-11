@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 import httpx
@@ -20,11 +20,36 @@ class GitHubError(RuntimeError):
         self.status = status
 
 
+REVIEW_THREADS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved isOutdated path line originalLine
+          resolvedBy { login }
+          comments(first: 1) { nodes { databaseId body diffHunk originalCommit { oid } } }
+        }
+      }
+    }
+  }
+}
+"""
+MINIMIZE_MUTATION = ("mutation($id: ID!, $classifier: ReportedContentClassifiers!) "
+                     "{ minimizeComment(input: {subjectId: $id, classifier: $classifier}) "
+                     "{ minimizedComment { isMinimized } } }")
+THREAD_MUTATION = "mutation($id: ID!) {{ {name}(input: {{threadId: $id}}) {{ thread {{ id isResolved }} }} }}"
+MAX_THREAD_PAGES = 30
+
+
 class GitHub:
     def __init__(self, token: str, repository: str, *, api_url: str | None = None):
         self.repository = repository
+        base_url = api_url or os.environ.get("GITHUB_API_URL", DEFAULT_API)
+        self._graphql_url = (None if api_url else os.environ.get("GITHUB_GRAPHQL_URL")) or f"{base_url}/graphql"
         self._client = httpx.Client(
-            base_url=api_url or os.environ.get("GITHUB_API_URL", DEFAULT_API),
+            base_url=base_url,
             transport=httpx.HTTPTransport(retries=2),
             timeout=30.0,
             headers={
@@ -45,6 +70,23 @@ class GitHub:
                 message = response.text
             raise GitHubError(response.status_code, message)
         return response
+
+    def _graphql(self, query: str, variables: Mapping[str, Any]) -> dict:
+        """POST one GraphQL query. GitHub answers 200 with an `errors` list when a query fails."""
+        response = self._client.post(self._graphql_url, json={"query": query, "variables": dict(variables)})
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            body = {}
+        if response.status_code >= 400:
+            raise GitHubError(response.status_code, str(body.get("message") or response.text))
+        if body.get("errors") or not isinstance(body.get("data"), dict):
+            errors = body.get("errors") or []
+            detail = "; ".join(str(e.get("message", e)) if isinstance(e, dict) else str(e) for e in errors)
+            raise GitHubError(response.status_code, f"GraphQL: {detail or 'no data in the answer'}")
+        return body["data"]
 
     def _json(self, method: str, path: str, **kwargs: Any) -> Any:
         response = self._request(method, path, **kwargs)
@@ -124,6 +166,37 @@ class GitHub:
 
     def review_comments(self, number: int) -> list[dict]:
         return list(self._paginate(f"/pulls/{number}/comments"))
+
+    def review_threads(self, number: int) -> list[dict]:
+        """Every inline review thread on the PR, as GraphQL returns it, with only its first comment."""
+        owner, name = self.repository.split("/", 1)
+        threads: list[dict] = []
+        after = None
+        for _ in range(MAX_THREAD_PAGES):
+            data = self._graphql(REVIEW_THREADS_QUERY, {"owner": owner, "name": name, "number": number,
+                                                        "after": after})
+            pull = (data.get("repository") or {}).get("pullRequest")
+            if pull is None:
+                raise GitHubError(404, f"GraphQL: pull request {number} not found")
+            page = pull["reviewThreads"]
+            threads.extend(page["nodes"])
+            if not page["pageInfo"]["hasNextPage"]:
+                return threads
+            after = page["pageInfo"]["endCursor"]
+        raise GitHubError(200, f"GraphQL: more than {MAX_THREAD_PAGES * 100} review threads")
+
+    def resolve_thread(self, thread_id: str) -> None:
+        self._graphql(THREAD_MUTATION.format(name="resolveReviewThread"), {"id": thread_id})
+
+    def unresolve_thread(self, thread_id: str) -> None:
+        self._graphql(THREAD_MUTATION.format(name="unresolveReviewThread"), {"id": thread_id})
+
+    def minimize(self, node_id: str, classifier: str) -> None:
+        """Collapse a review or comment under a label such as OUTDATED or RESOLVED. Anyone can still expand it."""
+        self._graphql(MINIMIZE_MUTATION, {"id": node_id, "classifier": classifier})
+
+    def reply_to_comment(self, number: int, comment_id: int, body: str) -> None:
+        self._json("POST", f"/pulls/{number}/comments/{comment_id}/replies", json={"body": body})
 
     def comment_reactions(self, comment_id: int) -> list[dict]:
         return list(self._paginate(f"/pulls/comments/{comment_id}/reactions", limit=200))

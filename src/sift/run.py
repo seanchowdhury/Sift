@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -32,12 +33,36 @@ from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, par
 from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triage, Verified
 from sift.finder import FinderResult
 from sift.github import GitHubError
-from sift.llm import Budget, ModelClient, finder_cost_usd
-from sift.render import CheckConclusion, CheckOutput, RenderedReview, check_output, patch_lines, render_review
+from sift.llm import Budget, BudgetExceeded, ModelClient, finder_cost_usd
+from sift.render import (
+    CheckConclusion,
+    CheckOutput,
+    RenderedReview,
+    check_output,
+    one_line,
+    patch_lines,
+    render_review,
+)
 from sift.scope import decide_scope
+from sift.threads import (
+    RECHECK_SYSTEM,
+    EarlierThread,
+    Fixed,
+    Recheck,
+    Resolve,
+    ThreadPlan,
+    ThreadState,
+    Unclear,
+    build_prompt,
+    diff_files,
+    earlier_thread,
+    open_line,
+    parse_recheck,
+    plan,
+)
 from sift.triage import FINGERPRINT_MARKER, triage
 from sift.usage import NO_ACTION, RunRecord, TriggerKind, build_record
-from sift.verify import verify_all
+from sift.verify import MAX_CONCURRENCY, verify_all
 
 log = logging.getLogger("sift")
 
@@ -57,6 +82,11 @@ class GitHubApi(Protocol):
     def reviews(self, number: int) -> list[dict]: ...
     def review_comments(self, number: int) -> list[dict]: ...
     def comment_reactions(self, comment_id: int) -> list[dict]: ...
+    def review_threads(self, number: int) -> list[dict]: ...
+    def resolve_thread(self, thread_id: str) -> None: ...
+    def unresolve_thread(self, thread_id: str) -> None: ...
+    def reply_to_comment(self, number: int, comment_id: int, body: str) -> None: ...
+    def minimize(self, node_id: str, classifier: str) -> None: ...
     def pr_commit_shas(self, number: int) -> list[str]: ...
     def compare_diff(self, base: str, head: str) -> str | None: ...
     def create_review(self, number: int, *, commit_id: str, body: str, event: str, comments: list[dict]) -> dict: ...
@@ -85,6 +115,21 @@ class Findings:
     coverage: Coverage
     visible: Mapping[str, frozenset[int]]
     files_reviewed: int
+    plan: ThreadPlan = ThreadPlan()
+    resolved: tuple[EarlierThread, ...] = ()
+    pr_url: str = ""
+
+    @property
+    def threads_resolved(self) -> int:
+        return len(self.resolved)
+
+    @property
+    def earlier_open(self) -> tuple[str, ...]:
+        """One line per earlier finding that still counts: open threads, then findings raised again with no
+        thread of their own. Each fingerprint once."""
+        threads = {t.fingerprint: open_line(t, self.pr_url) for t in self.plan.still_open}
+        carried = [one_line(f) for f in self.triage.carried if f.fingerprint not in threads]
+        return (*threads.values(), *carried)
 
 
 @dataclass(frozen=True)
@@ -97,6 +142,7 @@ class RunResult:
     check: CheckOutput | None = None
     verified: tuple[Verified, ...] = ()
     triage: Triage | None = None
+    plan: ThreadPlan = ThreadPlan()
 
 
 def trigger_kind(trigger: Trigger) -> TriggerKind:
@@ -142,6 +188,145 @@ def _earlier_fingerprints(gh: GitHubApi, pr: PullRequestFacts, reviews: Sequence
         if any(may_dismiss(r) for r in gh.comment_reactions(comment["id"])):
             dismissed.update(found)
     return previous, dismissed
+
+
+def _bare(login: str) -> str:
+    """GraphQL logins carry no `[bot]` suffix and REST ones do, so compare without it."""
+    return login.lower().removesuffix("[bot]")
+
+
+def _earlier_threads(gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Mapping],
+                     bot_login: str) -> list[EarlierThread]:
+    """Sift's own inline threads on this PR, each with its state.
+
+    A thread is Sift's when its first comment is one of the bot's REST comments. As with a thumbs-down, only a
+    user with write access who is not the PR author counts as a person; anyone else resolving a thread is ignored.
+    """
+    sift_comment_ids = {c["id"] for c in comments if _is_bot(c, bot_login)}
+    can_write: dict[str, bool] = {}
+
+    def state_of(raw: Mapping) -> ThreadState:
+        if not raw.get("isResolved"):
+            return "open"
+        resolver = (raw.get("resolvedBy") or {}).get("login") or ""
+        if resolver and _bare(resolver) == _bare(bot_login):
+            return "resolved_by_sift"
+        if not resolver or _bare(resolver) == _bare(pr.author):
+            return "resolved_ignored"
+        if resolver not in can_write:
+            can_write[resolver] = gh.permission(resolver) in WRITE_ROLES
+        return "resolved_by_person" if can_write[resolver] else "resolved_ignored"
+
+    found = []
+    for raw in gh.review_threads(pr.number):
+        first = ((raw.get("comments") or {}).get("nodes") or [{}])[0]
+        if first.get("databaseId") in sift_comment_ids and (thread := earlier_thread(raw, state_of(raw))):
+            found.append(thread)
+    return found
+
+
+def _read_threads(gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Mapping],
+                  bot_login: str) -> list[EarlierThread] | None:
+    """None when GitHub would not give the threads up, so the run can say its review is incomplete."""
+    try:
+        return _earlier_threads(gh, pr, comments, bot_login)
+    except GitHubError as error:
+        log.warning("could not read the earlier review threads: %s", error)
+        return None
+
+
+def _threads_to_recheck(gh: GitHubApi, head_sha: str,
+                        threads: Sequence[EarlierThread]) -> list[tuple[EarlierThread, bool]]:
+    """Threads whose file changed since the commit they were made on, each with whether the file may have been renamed.
+
+    A commit GitHub can no longer compare (after a force-push) counts as changed and possibly renamed.
+    """
+    changes: dict[str, tuple[tuple[str, str], ...] | None] = {}
+
+    def changed_files(commit: str) -> tuple[tuple[str, str], ...] | None:
+        if commit not in changes:
+            try:
+                diff = gh.compare_diff(commit, head_sha) if commit else None
+            except GitHubError as error:
+                log.warning("could not compare %s with the head: %s", commit[:7], error)
+                diff = None
+            changes[commit] = None if diff is None else diff_files(diff)
+        return changes[commit]
+
+    due = []
+    for thread in threads:
+        if thread.commit == head_sha:
+            continue
+        files = changed_files(thread.commit)
+        if files is None:
+            due.append((thread, True))  # no diff to rule out a rename, so a missing file is not proof of a fix
+        elif any(thread.path in pair for pair in files):
+            due.append((thread, any(old == thread.path and new != thread.path for old, new in files)))
+    return due
+
+
+async def _recheck(gh: GitHubApi, pr: PullRequestFacts, cfg: SiftConfig, client: ModelClient,
+                   due: Sequence[tuple[EarlierThread, bool]]) -> dict[str, Recheck]:
+    """Ask the verifier whether each earlier finding is fixed. Any trouble leaves the answer `Unclear`."""
+    semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
+
+    async def one(thread: EarlierThread, renamed: bool) -> tuple[str, Recheck]:
+        try:
+            text = await asyncio.to_thread(gh.file_text, thread.path, pr.head_sha)
+        except GitHubError as error:
+            log.warning("could not read %s: %s", thread.path, error)
+            return thread.thread_id, Unclear("the file could not be read")
+        if text is None:
+            return thread.thread_id, Unclear("the file was renamed") if renamed else \
+                Fixed("the file was removed", "")
+        async with semaphore:
+            try:
+                answer = await client.complete_json("verifier", cfg.roles.verifier, RECHECK_SYSTEM,
+                                                    build_prompt(thread, text))
+            except BudgetExceeded as error:
+                return thread.thread_id, Unclear(str(error))
+            except Exception as error:
+                log.warning("recheck failed on %s:%s: %s", thread.path, thread.line, error)
+                return thread.thread_id, Unclear("the recheck call failed")
+        return thread.thread_id, parse_recheck(answer, text)
+
+    return dict(await asyncio.gather(*(one(thread, renamed) for thread, renamed in due)))
+
+
+def _apply_threads(gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan) -> tuple[EarlierThread, ...]:
+    """Resolve and reopen threads, each with its reply. Returns the threads it resolved."""
+    resolved: list[EarlierThread] = []
+    for action in thread_plan.actions:
+        thread = action.thread
+        try:
+            if isinstance(action, Resolve):
+                gh.resolve_thread(thread.thread_id)
+                resolved.append(thread)
+            else:
+                gh.unresolve_thread(thread.thread_id)
+            gh.reply_to_comment(pr.number, thread.comment_id, action.reply)
+        except GitHubError as error:
+            log.warning("could not update the thread on %s:%s: %s", thread.path, thread.line, error)
+    return tuple(resolved)
+
+
+def _hide_older(gh: GitHubApi, reviews: Sequence[Mapping], comments: Sequence[Mapping],
+                resolved: Sequence[EarlierThread], bot_login: str) -> None:
+    """Collapse Sift's earlier reviews as outdated, and the findings it just resolved as resolved.
+
+    Runs only after the new review is posted, which lists every finding still open, so nothing current is hidden.
+    Only Sift's own items are touched, and a failure only costs tidiness.
+    """
+    node_ids = {c["id"]: c.get("node_id") for c in comments if _is_bot(c, bot_login)}
+    targets = [(r.get("node_id"), "OUTDATED") for r in reviews if _is_bot(r, bot_login)]
+    targets += [(node_ids.get(t.comment_id), "RESOLVED") for t in resolved]
+    for node_id, classifier in targets:
+        if not node_id:
+            continue
+        try:
+            gh.minimize(node_id, classifier)
+        except GitHubError as error:
+            log.warning("could not hide an earlier Sift comment: %s", error)
 
 
 def _post_check(gh: GitHubApi, pr: PullRequestFacts, output: CheckOutput) -> None:
@@ -206,9 +391,10 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
             usage=budget.usage if budget else {}, skipped=skipped,
             files_reviewed=findings.files_reviewed if findings else 0, candidates=candidates, verified=verified,
             triage=findings.triage if findings else None, coverage=findings.coverage if findings else Coverage(),
-            action=action, check=check)
+            action=action, check=check, threads_resolved=findings.threads_resolved if findings else 0,
+            threads_still_open=len(findings.earlier_open) if findings else 0)
         return RunResult(record, skipped, review, event, action, check, tuple(verified),
-                         findings.triage if findings else None)
+                         findings.triage if findings else None, findings.plan if findings else ThreadPlan())
 
     if trigger.manual and trigger.actor is not None:
         role = gh.permission(trigger.actor)
@@ -245,22 +431,37 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
 
     reviews, comments = gh.reviews(pr.number), gh.review_comments(pr.number)
     previous, dismissed = _earlier_fingerprints(gh, pr, reviews, comments, settings.bot_login)
+    earlier = _read_threads(gh, pr, comments, settings.bot_login)
+    coverage = replace(coverage, threads_unreadable=earlier is None)
+    earlier = earlier or []
+    dismissed |= {t.fingerprint for t in earlier if t.state == "resolved_by_person"}
+    earlier = [t for t in earlier if t.fingerprint not in dismissed]
     result = triage(verified, cfg.review, previous, dismissed)
 
+    refound = {f.fingerprint for f in result.carried}
+    unchecked = [t for t in earlier if t.state in ("open", "resolved_ignored") and t.fingerprint not in refound]
+    rechecks = await _recheck(gh, pr, cfg, client, _threads_to_recheck(gh, pr.head_sha, unchecked))
+    thread_plan = plan(earlier, refound, rechecks, pr.head_sha)
+
     changed_paths = [p for f in files for p in (f.path, f.previous_path) if p]
-    policy = evaluate_policy(pr, changed_paths, result, cfg.approval, settings.bot_login, coverage)
+    policy = evaluate_policy(pr, changed_paths, result, cfg.approval, settings.bot_login, coverage,
+                             {t.fingerprint: t.severity for t in thread_plan.still_open})
     prior = find_prior(reviews, settings.bot_login)
     reuse = None
     if settings.mode is Mode.ON and prior is not None and prior.state != "withdrawn":
         reuse = await _reuse_outcome(gh, pr, prior, cfg, client, policy.passed)
     action = decide(settings.mode, policy, prior, reuse)
 
-    findings = Findings(result, coverage, {f.path: patch_lines(f.patch) for f in scope.files}, len(scope.files))
+    findings = Findings(result, coverage, {f.path: patch_lines(f.patch) for f in scope.files}, len(scope.files),
+                        thread_plan, pr_url=pr.url)
     check = check_output(result, cfg.check.fail_on, coverage)
     if settings.dry_run:
+        findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
         rendered, event = _render(findings, action, prior, pr)
     else:
+        findings = replace(findings, resolved=_apply_threads(gh, pr, thread_plan))
         rendered, event, action = _publish(gh, pr, findings, action, prior, check)
+        _hide_older(gh, reviews, comments, findings.resolved, settings.bot_login)
     return finish(review=rendered, event=event, action=action, check=check, budget=budget, findings=findings,
                   candidates=len(finder_result.candidates), verified=verified)
 
@@ -278,7 +479,10 @@ def _render(findings: Findings, action: Action, prior: PriorApproval | None,
             pr: PullRequestFacts) -> tuple[RenderedReview, str]:
     event, approval_sha = _approval_event(action, prior, pr)
     rendered = render_review(findings.triage, action, findings.coverage, files_reviewed=findings.files_reviewed,
-                             visible=findings.visible, approval_sha=approval_sha)
+                             visible=findings.visible, approval_sha=approval_sha,
+                             threads_resolved=findings.threads_resolved,
+                             threads_unresolved=findings.plan.fixed - findings.threads_resolved,
+                             earlier_open=findings.earlier_open)
     return rendered, event
 
 

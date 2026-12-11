@@ -80,7 +80,7 @@ def test_a_repeat_on_the_next_push_is_skipped_but_still_counted_for_the_check():
     go(gh, [issue(5, "blocker"), issue(30, "major")])
     second = gh.created[1]
     assert len(second["comments"]) == 1 and "issue 30" in second["comments"][0]["body"]
-    assert "1 earlier finding(s) still present" in second["body"]
+    assert "1 earlier finding(s) still open" in second["body"]
     assert gh.checks[1]["conclusion"] == "failure"
 
 
@@ -108,7 +108,7 @@ def test_thumbs_down_from_the_author_a_reader_or_the_bot_does_not_dismiss():
         {"content": "+1", "user": {"login": "maint"}},
     ]
     go(gh, [issue(5)])
-    assert "1 earlier finding(s) still present" in gh.created[1]["body"]
+    assert "1 earlier finding(s) still open" in gh.created[1]["body"]
 
 
 def test_observe_mode_reports_what_it_would_do_and_submits_nothing():

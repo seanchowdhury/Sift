@@ -55,6 +55,9 @@ class BenchGitHub(GitHub):
     def review_comments(self, number: int) -> list[dict]:
         return []
 
+    def review_threads(self, number: int) -> list[dict]:
+        return []
+
     def _request(self, method: str, path: str, **kwargs):
         if method != "GET":
             raise RuntimeError(f"the benchmark never writes to GitHub ({method} {path})")

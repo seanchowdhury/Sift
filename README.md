@@ -7,6 +7,7 @@ Most AI reviewers post too much. Sift posts less, and posts only what survived a
 - It wraps the [PR-Agent](https://github.com/qodo-ai/pr-agent) CLI to find candidate issues.
 - A second model checks each candidate against the real code. The model must quote a line as proof, and Sift checks that the line exists.
 - It merges duplicates, skips findings it already posted, and honors a 👎 from a maintainer as a dismissal.
+- On each push it rechecks its own earlier inline comments. A comment whose issue is fixed gets a short reply saying why, and its thread is resolved. Unfixed ones stay open, and approval waits for them. Each new review lists every finding still open, linked to its thread, and Sift collapses its older reviews, so the newest review is the only one to read.
 - It caps inline comments (5 by default). The rest go into a collapsed list.
 - It posts one review per run and a `sift` check run.
 - It can approve a PR. That is off until an admin turns it on.
@@ -25,7 +26,7 @@ Create an App with no webhook and these repository permissions:
 | --- | --- |
 | Pull requests | Read and write |
 | Checks | Read and write |
-| Contents | Read |
+| Contents | Read and write (resolving fixed threads needs write; with read, those threads stay open) |
 
 Install it on the repository. Save the App ID as the Actions variable `SIFT_APP_ID`. Generate a private key and save it as the Actions secret `SIFT_APP_PRIVATE_KEY`.
 
@@ -160,7 +161,7 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 
 - GitHub pull requests only.
 - Fork PRs are skipped. Reviewing them safely needs `pull_request_target`, which Sift does not support yet.
-- Sift does not resolve its own comments when the lines are fixed. That needs GraphQL review threads.
+- Sift resolves a thread only when the verifier model quotes a line of the current code as proof of the fix. When it cannot tell, the thread stays open. It rechecks only threads whose file changed since the comment was made.
 - There is no monthly cost cap. The per-review cap works. A cap across runs needs state.
 - The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 16 PRs; Gemini mappings are not measured yet.
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.

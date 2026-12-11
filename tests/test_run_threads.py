@@ -252,6 +252,7 @@ def test_a_dry_run_plans_the_resolve_and_applies_nothing():
     assert result.record.threads_resolved == 0
     text = format_dry_run(result)
     assert "resolve app/db.py:5: Fixed as of ddddddd" in text and "0 earlier finding(s) still open" in text
+    assert "1 earlier finding(s) fixed and resolved" in text
 
 
 def test_a_comment_a_person_wrote_is_never_touched():
@@ -262,3 +263,44 @@ def test_a_comment_a_person_wrote_is_never_touched():
                                                "body": "**Blocker** · mine <!-- sift:fp=aaaaaaaaaaaa -->"}]}})
     push(gh, head=NEW_HEAD, text=FIXED_SOURCE)
     assert gh.resolve_log == [gh.threads[0]["id"]]
+
+
+def test_a_new_run_hides_sifts_older_review_and_the_finding_it_resolved():
+    gh = first_push()
+    old_review, old_comment = gh.review_log[0]["node_id"], gh.comment_log[0]["node_id"]
+    gh.review_log.append({"id": 1, "node_id": "RHUMAN", "state": "COMMENTED", "body": "lgtm",
+                          "user": {"login": "maint"}})
+    push(gh, head=NEW_HEAD, text=FIXED_SOURCE)
+    assert gh.minimized == [(old_review, "OUTDATED"), (old_comment, "RESOLVED")]
+
+
+def test_the_newest_review_lists_and_links_every_finding_still_open():
+    gh = first_push()
+    comment_id = gh.comment_log[0]["id"]
+    push(gh, head=NEW_HEAD, text=FIXED_SOURCE, model=recheck_model("unsure"))
+    body = gh.created[1]["body"]
+    assert "**1 open finding(s) to address**" in body and "1 earlier finding(s) still open:" in body
+    assert f"[`app/db.py:5`]({gh.pr.url}#discussion_r{comment_id}) · blocker issue 5" in body
+    assert gh.minimized == [(gh.review_log[0]["node_id"], "OUTDATED")]
+
+
+def test_a_failure_to_hide_older_reviews_does_not_fail_the_run():
+    gh = first_push()
+    gh.minimize_fails = True
+    result = push(gh, head=NEW_HEAD, text=FIXED_SOURCE)
+    assert len(gh.created) == 2 and result.record.threads_resolved == 1
+
+
+def test_a_dry_run_hides_nothing():
+    gh = first_push()
+    push(gh, head=NEW_HEAD, text=FIXED_SOURCE, dry_run=True)
+    assert gh.minimized == []
+
+
+def test_the_newest_review_lists_new_and_earlier_open_findings_together():
+    gh = first_push()
+    push(gh, [blocker(20)], head=NEW_HEAD, text=FIXED_SOURCE, model=recheck_model("unsure"))
+    body = gh.created[1]["body"]
+    assert "**2 open finding(s) to address**" in body
+    assert "New in this review:\n- **Blocker** `app/db.py:20` · blocker issue 20" in body
+    assert "1 earlier finding(s) still open:\n- **Blocker** [`app/db.py:5`]" in body

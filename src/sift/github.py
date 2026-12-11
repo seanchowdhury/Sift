@@ -36,6 +36,9 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
   }
 }
 """
+MINIMIZE_MUTATION = ("mutation($id: ID!, $classifier: ReportedContentClassifiers!) "
+                     "{ minimizeComment(input: {subjectId: $id, classifier: $classifier}) "
+                     "{ minimizedComment { isMinimized } } }")
 THREAD_MUTATION = "mutation($id: ID!) {{ {name}(input: {{threadId: $id}}) {{ thread {{ id isResolved }} }} }}"
 MAX_THREAD_PAGES = 30
 
@@ -187,6 +190,10 @@ class GitHub:
 
     def unresolve_thread(self, thread_id: str) -> None:
         self._graphql(THREAD_MUTATION.format(name="unresolveReviewThread"), {"id": thread_id})
+
+    def minimize(self, node_id: str, classifier: str) -> None:
+        """Collapse a review or comment under a label such as OUTDATED or RESOLVED. Anyone can still expand it."""
+        self._graphql(MINIMIZE_MUTATION, {"id": node_id, "classifier": classifier})
 
     def reply_to_comment(self, number: int, comment_id: int, body: str) -> None:
         self._json("POST", f"/pulls/{number}/comments/{comment_id}/replies", json={"body": body})

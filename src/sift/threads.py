@@ -154,6 +154,14 @@ def parse_recheck(answer: Mapping, file_text: str) -> Recheck:
     return Fixed(reason, evidence.strip())
 
 
+def open_line(thread: EarlierThread, pr_url: str) -> str:
+    """One markdown line linking to a thread that is still open, for the newest review."""
+    first = thread.finding_text.splitlines()[0] if thread.finding_text else ""
+    title = first.split("·", 1)[1].strip() if "·" in first else first.strip("* ")
+    where = f"[`{thread.path}:{thread.line}`]({pr_url}#discussion_r{thread.comment_id})"
+    return f"- **{thread.severity.label.capitalize()}** {where} · {clean(title)}"
+
+
 def _reply(text: str) -> str:
     return clean(" ".join(text.split()))
 

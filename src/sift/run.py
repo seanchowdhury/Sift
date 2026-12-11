@@ -34,7 +34,15 @@ from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triag
 from sift.finder import FinderResult
 from sift.github import GitHubError
 from sift.llm import Budget, BudgetExceeded, ModelClient, finder_cost_usd
-from sift.render import CheckConclusion, CheckOutput, RenderedReview, check_output, patch_lines, render_review
+from sift.render import (
+    CheckConclusion,
+    CheckOutput,
+    RenderedReview,
+    check_output,
+    one_line,
+    patch_lines,
+    render_review,
+)
 from sift.scope import decide_scope
 from sift.threads import (
     RECHECK_SYSTEM,
@@ -48,6 +56,7 @@ from sift.threads import (
     build_prompt,
     diff_files,
     earlier_thread,
+    open_line,
     parse_recheck,
     plan,
 )
@@ -77,6 +86,7 @@ class GitHubApi(Protocol):
     def resolve_thread(self, thread_id: str) -> None: ...
     def unresolve_thread(self, thread_id: str) -> None: ...
     def reply_to_comment(self, number: int, comment_id: int, body: str) -> None: ...
+    def minimize(self, node_id: str, classifier: str) -> None: ...
     def pr_commit_shas(self, number: int) -> list[str]: ...
     def compare_diff(self, base: str, head: str) -> str | None: ...
     def create_review(self, number: int, *, commit_id: str, body: str, event: str, comments: list[dict]) -> dict: ...
@@ -106,12 +116,20 @@ class Findings:
     visible: Mapping[str, frozenset[int]]
     files_reviewed: int
     plan: ThreadPlan = ThreadPlan()
-    threads_resolved: int = 0
+    resolved: tuple[EarlierThread, ...] = ()
+    pr_url: str = ""
 
     @property
-    def earlier_open(self) -> int:
-        """Earlier findings that still count: open threads plus findings raised again, each fingerprint once."""
-        return len({t.fingerprint for t in self.plan.still_open} | {f.fingerprint for f in self.triage.carried})
+    def threads_resolved(self) -> int:
+        return len(self.resolved)
+
+    @property
+    def earlier_open(self) -> tuple[str, ...]:
+        """One line per earlier finding that still counts: open threads, then findings raised again with no
+        thread of their own. Each fingerprint once."""
+        threads = {t.fingerprint: open_line(t, self.pr_url) for t in self.plan.still_open}
+        carried = [one_line(f) for f in self.triage.carried if f.fingerprint not in threads]
+        return (*threads.values(), *carried)
 
 
 @dataclass(frozen=True)
@@ -275,21 +293,40 @@ async def _recheck(gh: GitHubApi, pr: PullRequestFacts, cfg: SiftConfig, client:
     return dict(await asyncio.gather(*(one(thread, renamed) for thread, renamed in due)))
 
 
-def _apply_threads(gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan) -> int:
-    """Resolve and reopen threads, each with its reply. Returns how many were resolved."""
-    resolved = 0
+def _apply_threads(gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan) -> tuple[EarlierThread, ...]:
+    """Resolve and reopen threads, each with its reply. Returns the threads it resolved."""
+    resolved: list[EarlierThread] = []
     for action in thread_plan.actions:
         thread = action.thread
         try:
             if isinstance(action, Resolve):
                 gh.resolve_thread(thread.thread_id)
-                resolved += 1
+                resolved.append(thread)
             else:
                 gh.unresolve_thread(thread.thread_id)
             gh.reply_to_comment(pr.number, thread.comment_id, action.reply)
         except GitHubError as error:
             log.warning("could not update the thread on %s:%s: %s", thread.path, thread.line, error)
-    return resolved
+    return tuple(resolved)
+
+
+def _hide_older(gh: GitHubApi, reviews: Sequence[Mapping], comments: Sequence[Mapping],
+                resolved: Sequence[EarlierThread], bot_login: str) -> None:
+    """Collapse Sift's earlier reviews as outdated, and the findings it just resolved as resolved.
+
+    Runs only after the new review is posted, which lists every finding still open, so nothing current is hidden.
+    Only Sift's own items are touched, and a failure only costs tidiness.
+    """
+    node_ids = {c["id"]: c.get("node_id") for c in comments if _is_bot(c, bot_login)}
+    targets = [(r.get("node_id"), "OUTDATED") for r in reviews if _is_bot(r, bot_login)]
+    targets += [(node_ids.get(t.comment_id), "RESOLVED") for t in resolved]
+    for node_id, classifier in targets:
+        if not node_id:
+            continue
+        try:
+            gh.minimize(node_id, classifier)
+        except GitHubError as error:
+            log.warning("could not hide an earlier Sift comment: %s", error)
 
 
 def _post_check(gh: GitHubApi, pr: PullRequestFacts, output: CheckOutput) -> None:
@@ -355,7 +392,7 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
             files_reviewed=findings.files_reviewed if findings else 0, candidates=candidates, verified=verified,
             triage=findings.triage if findings else None, coverage=findings.coverage if findings else Coverage(),
             action=action, check=check, threads_resolved=findings.threads_resolved if findings else 0,
-            threads_still_open=findings.earlier_open if findings else 0)
+            threads_still_open=len(findings.earlier_open) if findings else 0)
         return RunResult(record, skipped, review, event, action, check, tuple(verified),
                          findings.triage if findings else None, findings.plan if findings else ThreadPlan())
 
@@ -416,14 +453,15 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
     action = decide(settings.mode, policy, prior, reuse)
 
     findings = Findings(result, coverage, {f.path: patch_lines(f.patch) for f in scope.files}, len(scope.files),
-                        thread_plan)
+                        thread_plan, pr_url=pr.url)
     check = check_output(result, cfg.check.fail_on, coverage)
-    resolved = thread_plan.fixed if settings.dry_run else _apply_threads(gh, pr, thread_plan)
-    findings = replace(findings, threads_resolved=resolved)
     if settings.dry_run:
+        findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
         rendered, event = _render(findings, action, prior, pr)
     else:
+        findings = replace(findings, resolved=_apply_threads(gh, pr, thread_plan))
         rendered, event, action = _publish(gh, pr, findings, action, prior, check)
+        _hide_older(gh, reviews, comments, findings.resolved, settings.bot_login)
     return finish(review=rendered, event=event, action=action, check=check, budget=budget, findings=findings,
                   candidates=len(finder_result.candidates), verified=verified)
 

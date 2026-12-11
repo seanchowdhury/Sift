@@ -118,7 +118,7 @@ def test_dismissal_text_and_withdrawn_marker():
 
 def test_incomplete_review_is_called_out_and_counts_are_reported():
     body = render(make_triage(carried=[make_finding()], dismissed=2, rejected=4),
-                  coverage=Coverage(failed_passes=1), earlier_open=1).body
+                  coverage=Coverage(failed_passes=1), earlier_open=("- **Major** `a.py:3` · x",)).body
     assert "incomplete" in body and "1 finder pass(es) failed" in body
     assert "1 earlier finding(s) still open" in body and "2 dismissed" in body and "4 rejected" in body
 

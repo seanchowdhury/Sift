@@ -38,6 +38,8 @@ class FakeGitHub:
         self.unresolve_log: list[str] = []
         self.threads_unreadable = False
         self.thread_writes_fail = False
+        self.minimize_fails = False
+        self.minimized: list[tuple[str, str]] = []
         self._next_id = 100
 
     def _id(self) -> int:
@@ -77,11 +79,13 @@ class FakeGitHub:
         review_id = self._id()
         self.created.append({"id": review_id, "commit_id": commit_id, "body": body, "event": event,
                              "comments": comments})
-        self.review_log.append({"id": review_id, "state": "APPROVED" if event == "APPROVE" else "COMMENTED",
+        self.review_log.append({"id": review_id, "node_id": f"R{review_id}",
+                                "state": "APPROVED" if event == "APPROVE" else "COMMENTED",
                                 "body": body, "user": {"login": BOT}})
         for comment in comments:
             comment_id = self._id()
-            self.comment_log.append({"id": comment_id, "body": comment["body"], "user": {"login": BOT}})
+            self.comment_log.append({"id": comment_id, "node_id": f"C{comment_id}", "body": comment["body"],
+                                     "user": {"login": BOT}})
             self.threads.append({
                 "id": f"T{comment_id}", "isResolved": False, "isOutdated": False, "path": comment["path"],
                 "line": comment["line"], "originalLine": comment["line"], "resolvedBy": None,
@@ -89,6 +93,11 @@ class FakeGitHub:
                                         "diffHunk": f"@@ -1 +1 @@\n+do_thing_{comment['line']}()",
                                         "originalCommit": {"oid": commit_id}}]}})
         return {"id": review_id}
+
+    def minimize(self, node_id, classifier):
+        if self.minimize_fails:
+            raise GitHubError(200, "GraphQL: Resource not accessible by integration")
+        self.minimized.append((node_id, classifier))
 
     def review_threads(self, number):
         if self.threads_unreadable:

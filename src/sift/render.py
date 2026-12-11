@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -127,17 +127,19 @@ def _marker_for(action: Action, approval_sha: str | None) -> str:
     return approval_marker(approval_sha) if approval_sha else ""
 
 
-def _one_line(finding: Finding) -> str:
+def one_line(finding: Finding) -> str:
     return f"- **{_badge(finding.severity)}** `{finding.span}` · {clean(finding.candidate.title)}"
 
 
 def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,
                   visible: Mapping[str, frozenset[int]], approval_sha: str | None = None,
-                  threads_resolved: int = 0, threads_unresolved: int = 0, earlier_open: int = 0) -> RenderedReview:
+                  threads_resolved: int = 0, threads_unresolved: int = 0,
+                  earlier_open: Sequence[str] = ()) -> RenderedReview:
     """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
 
     `threads_resolved` counts fixed threads Sift resolved, `threads_unresolved` fixed ones it could not resolve, and
-    `earlier_open` the earlier findings that still count, whether or not the finder raised them again.
+    `earlier_open` holds one markdown line per earlier finding that still counts, so this review shows the whole
+    current state and Sift can hide its older reviews.
     """
     comments: list[InlineComment] = []
     outside: list[Finding] = []
@@ -168,7 +170,15 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
             for f in outside))
     if triage.summary:
         sections.append(f"<details><summary>{len(triage.summary)} more finding(s) not posted inline</summary>\n\n"
-                        + "\n".join(_one_line(f) for f in triage.summary) + "\n\n</details>")
+                        + "\n".join(one_line(f) for f in triage.summary) + "\n\n</details>")
+    open_now = [one_line(f) for f in triage.inline] + list(earlier_open)
+    if open_now:
+        parts = [f"**{len(open_now)} open finding(s) to address**"]
+        if triage.inline:
+            parts.append("New in this review:\n" + "\n".join(one_line(f) for f in triage.inline))
+        if earlier_open:
+            parts.append(f"{len(earlier_open)} earlier finding(s) still open:\n" + "\n".join(earlier_open))
+        sections.append("\n\n".join(parts))
     if coverage.problems:
         sections.append("**This review is incomplete:** " + "; ".join(coverage.problems) + ".")
     approval = _approval_text(action)
@@ -181,8 +191,6 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
     if threads_unresolved:
         notes.append(f"{threads_unresolved} earlier finding(s) fixed, but Sift could not resolve their threads "
                      "(the token needs `contents: write`)")
-    if earlier_open:
-        notes.append(f"{earlier_open} earlier finding(s) still open")
     if triage.dismissed:
         notes.append(f"{triage.dismissed} dismissed")
     if triage.rejected:
@@ -221,7 +229,7 @@ def check_output(triage: Triage, fail_on: Severity | None, coverage: Coverage) -
     else:
         title = "No findings" if coverage.complete else "Incomplete review"
     lines = [title + "."]
-    lines += [_one_line(f) for f in survivors]
+    lines += [one_line(f) for f in survivors]
     if not coverage.complete:
         lines.append("Incomplete review: " + "; ".join(coverage.problems) + ".")
     return CheckOutput(conclusion, title, "\n".join(lines))

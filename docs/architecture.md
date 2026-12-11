@@ -194,6 +194,12 @@ Approval counts each earlier finding once, by fingerprint: the threads still ope
 
 Replies pass through the same cleaning as other model text, so they cannot ping people or forge hidden markers. Sift applies thread actions before it posts the review, and logs a warning and goes on if one fails. A dry run computes the plan and applies nothing.
 
+### The newest review is the only one to read
+
+Each review lists every open finding under "N open finding(s) to address": the new ones it posts inline, then each earlier finding still open, linked to its inline thread (`<pr url>#discussion_r<comment id>`). Findings found again with no thread of their own are listed too. Open earlier findings are not reposted, so a finding keeps one thread and its discussion.
+
+After the new review is posted, Sift minimizes its own earlier reviews with the `OUTDATED` classifier and the first comment of each thread it just resolved with `RESOLVED`, through GraphQL `minimizeComment`. It never touches anyone else's reviews or comments. A failure is logged and does not fail the run. A dry run hides nothing.
+
 GitHub lets a token resolve a review thread only with `contents: write`; `pull-requests: write` alone answers "Resource not accessible by integration" (seen in a live run with `GITHUB_TOKEN`). With `contents: read`, a fixed thread stays open, it no longer counts for approval, and the review says "fixed, but Sift could not resolve their threads".
 
 ## Usage tracking

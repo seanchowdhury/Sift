@@ -1,6 +1,6 @@
 # Role mappings the benchmark compares. Model ids are LiteLLM ids, as in .sift.yml.
 # Run a subset with `--only <name>`; the Gemini mappings need GEMINI_API_KEY.
-budget_usd_per_review: 2.0
+budget_usd_per_review: 1.0
 
 mappings:
   # This repository's own .sift.yml.

@@ -7,7 +7,7 @@ from fake_github import FakeGitHub, finder_returning, source_file, verifier_by_t
 
 from benchmark.cases import select, to_case
 from benchmark.model import Case, Issue, Outcome, RoleMap
-from benchmark.runner import BenchGitHub, config_text, to_outcome
+from benchmark.runner import BenchGitHub, SpendCap, config_text, to_outcome
 from sift.approval import Mode
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, parse_config
 from sift.run import Settings, Trigger, run
@@ -72,10 +72,21 @@ def test_only_functional_bugs_become_known_issues():
     assert [(i.id, i.title, i.path) for i in case.issues] == [("dify#6/1", "bug", "a.py"), ("dify#6/2", "lost", None)]
 
 
-def test_selection_takes_the_smallest_prs_per_repo_under_the_limit():
+def test_selection_takes_the_smallest_prs_round_robin_and_a_smaller_total_is_a_prefix():
     def case(cid: str) -> Case:
         return Case(cid, f"https://github.com/o/{cid}", (Issue(f"{cid}/1", "t", "d", "a", 1, 1),))
 
-    sizes = {"a#1": 50, "a#2": 10, "a#3": 30, "b#1": 900, "b#2": 20}
-    chosen = select([case(c) for c in sizes], lambda c: sizes[c.id], per_repo=2, max_lines=400)
-    assert [c.id for c in chosen] == ["a#2", "a#3", "b#2"]
+    sizes = {"a#1": 50, "a#2": 10, "a#3": 30, "b#1": 900, "b#2": 20, "b#3": 25}
+    pick = [case(c) for c in sizes]
+    chosen = select(pick, lambda c: sizes[c.id], total=5, max_lines=400)
+    assert [c.id for c in chosen] == ["a#2", "b#2", "a#3", "b#3", "a#1"]
+    assert select(pick, lambda c: sizes[c.id], total=2, max_lines=400) == chosen[:2]
+
+
+def test_the_spend_cap_refuses_a_review_that_could_pass_the_limit_and_frees_unused_reserve():
+    cap = SpendCap(2.5)
+    assert cap.reserve(1.0) and cap.reserve(1.0)
+    assert not cap.reserve(1.0)
+    cap.settle(1.0, 0.2)
+    assert cap.reserve(1.0)
+    assert (round(cap.spent_usd, 2), cap.reserved_usd, cap.refused) == (0.2, 2.0, 1)

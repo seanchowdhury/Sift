@@ -13,6 +13,9 @@ on:
       limit:
         description: Review only the first N cases (empty for all)
         default: ''
+      max_usd:
+        description: Spend cap for this run's reviews, in USD (the judge has its own $4 cap)
+        default: '31'
       fresh:
         description: Ignore results from earlier runs on this branch
         type: boolean
@@ -83,8 +86,9 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ARGS: ${{ steps.plan.outputs.args }}
+          MAX_USD: ${{ inputs.max_usd || '31' }}
         # $ARGS is built above from mapping names and a number; word splitting is intended.
-        run: python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml --output results --jobs 4 $ARGS
+        run: python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml --output results --jobs 4 --max-usd "$MAX_USD" $ARGS
 
       - name: Score
         if: always()
@@ -92,7 +96,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           python -m benchmark.score --cases benchmark/cases.jsonl --results results \
-            --cache judgments.json --output report.md
+            --cache judgments.json --judge-budget 4 --output report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

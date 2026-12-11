@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from conftest import make_candidate, make_file, make_pr, sync
 from fake_github import BASE, BOT, HEAD, FakeGitHub, finder_returning, source_file, verifier_by_title
 from fakes import FakeModel
 
 from sift.approval import Mode, approval_marker
+from sift.config import parse_config
 from sift.llm import LiteLLMClient
 from sift.run import RunResult, Settings, Trigger, run
 from sift.triage import FINGERPRINT_MARKER
+from sift.usage import RoleUsage
 
 PATCH = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 61))
 OLD_HEAD = "c" * 40
@@ -337,3 +341,112 @@ def test_some_finder_passes_failing_does_not_claim_the_pr_is_clean():
     body = gh.created[0]["body"]
     assert "could not finish" in body and "found nothing" not in body
     assert gh.checks[0]["title"] == "Incomplete review"
+
+
+ROLES = parse_config(None).roles
+
+
+def ticking_clock():
+    ticks = iter(datetime(2026, 1, 5, 10, 0, tzinfo=UTC) + timedelta(seconds=30 * n) for n in range(100))
+    return lambda: next(ticks)
+
+
+def billed(refute: tuple[str, ...] = (), intent: str = "new"):
+    """A model factory whose verifier bills 100 + 10 tokens and $0.01 a call, and refutes titles with `refute`."""
+    def factory(budget):
+        confirming = verifier_by_title(intent)
+
+        def answer(model, system, user):
+            if any(word in user for word in refute):
+                return {"verdict": "refuted", "reason": "handled elsewhere"}
+            return confirming.answer(model, system, user)
+
+        return FakeModel(answer, budget=budget, tokens=(100, 10), usd=0.01)
+    return factory
+
+
+def record_of(gh, candidates=(), *, mode=Mode.OFF, trigger=None, factory=None, finder=None, **kw):
+    return sync(run)(gh, trigger or Trigger(7, manual=False), settings(mode, **kw),
+                     model_factory=factory or billed(), find=finder or finder_returning(candidates),
+                     now=ticking_clock()).record
+
+
+def test_the_record_of_a_reviewed_run_counts_findings_per_role_tokens_and_cost(monkeypatch):
+    monkeypatch.setattr("sift.run.finder_cost_usd", lambda *args: 0.05)
+    gh = world()
+    found = [issue(5, "blocker"), issue(10, "major"), issue(15, "major"), issue(20, "major")]
+    record = record_of(gh, factory=billed(refute=("issue 20",)),
+                       finder=finder_returning(found, prompt_tokens=1000, completion_tokens=200, completed_passes=2))
+
+    assert (record.outcome, record.skip_reason, record.trigger) == ("reviewed", None, "pull_request")
+    assert (record.repository, record.pr_number, record.head_sha) == ("acme/widgets", 7, HEAD)
+    assert (record.started_at, record.finished_at) == ("2026-01-05T10:00:00+00:00", "2026-01-05T10:00:30+00:00")
+    assert (record.files_reviewed, record.candidates, record.confirmed) == (1, 4, 3)
+    assert (record.posted_inline, record.in_summary, record.repeats, record.dismissed) == (3, 0, 0, 0)
+    assert record.rejected == {"refuted": 1} and record.incomplete == ()
+    assert dict(record.usage) == {
+        "finder": RoleUsage(ROLES.finder, 2, 1000, 200, 0.05),
+        "verifier": RoleUsage(ROLES.verifier, 4, 400, 40, 0.04),
+    }
+    assert record.total_usd == 0.09
+    assert (record.approval_mode, record.approval_action, record.check_conclusion) == ("off", "none", "failure")
+    assert (record.dry_run, len(gh.created)) == (False, 1)
+
+
+def test_the_record_follows_the_approval_that_really_happened():
+    assert record_of(world(), [], mode=Mode.ON).approval_action == "approve"
+    gh = world()
+    gh.reject_approvals = True
+    failed = record_of(gh, [], mode=Mode.ON)
+    assert failed.approval_action == "would_approve" and "submitting the approval failed" in failed.approval_reason
+    assert record_of(world(pr=make_pr(additions=500)), [], mode=Mode.ON).approval_action == "would_not_approve"
+
+
+def test_an_incomplete_review_lists_why_in_the_record():
+    record = record_of(world(), [], finder=finder_returning([], failed_passes=1, completed_passes=1))
+    assert record.incomplete == ("1 finder pass(es) failed",) and record.check_conclusion == "neutral"
+
+
+def test_the_intent_check_is_billed_to_the_summarizer_and_an_identical_diff_is_not():
+    gh = approved_world()
+    gh.diffs = {(BASE, OLD_HEAD): "+a", (BASE, NEW_HEAD): "+a\n+b", (OLD_HEAD, NEW_HEAD): "+b"}
+    record = record_of(gh, [], mode=Mode.ON, factory=billed(intent="same_intent"))
+    assert record.usage["summarizer"] == RoleUsage(ROLES.summarizer, 1, 100, 10, 0.01)
+    assert record.approval_action == "keep"
+
+    gh = approved_world()
+    same = "index 1..2\n+a"
+    gh.diffs = {(BASE, OLD_HEAD): same, (BASE, NEW_HEAD): same.replace("1..2", "3..4")}
+    assert "summarizer" not in record_of(gh, [], mode=Mode.ON).usage
+
+
+def test_a_skipped_run_still_leaves_a_record_with_the_reason_and_no_cost():
+    record = record_of(world(pr=make_pr(draft=True)), [])
+    assert (record.outcome, record.check_conclusion) == ("skipped", "neutral")
+    assert record.skip_reason.startswith("draft PR")
+    assert (record.candidates, record.posted_inline, record.total_usd, dict(record.usage)) == (0, 0, 0, {})
+    assert (record.repository, record.pr_number, record.head_sha) == ("acme/widgets", 7, HEAD)
+
+
+def test_a_comment_from_a_reader_leaves_a_skipped_comment_record_without_a_check():
+    gh = world(permissions={"rando": "read"})
+    record = record_of(gh, trigger=Trigger(7, manual=True, actor="rando"))
+    assert (record.outcome, record.trigger, record.check_conclusion) == ("skipped", "comment", None)
+    assert "write access" in record.skip_reason
+
+
+def test_an_invalid_config_is_a_skipped_record_with_the_failing_check():
+    record = record_of(world(config="review:\n  max_inline: 3"))
+    assert record.outcome == "skipped" and "max_inline" in record.skip_reason
+    assert record.check_conclusion == "failure"
+
+
+def test_a_run_without_an_actor_is_a_cli_run():
+    assert record_of(world(), [], trigger=Trigger(7, manual=True)).trigger == "cli"
+
+
+def test_a_dry_run_record_says_it_posted_nothing():
+    gh = world()
+    record = record_of(gh, [issue(5, "blocker")], dry_run=True)
+    assert record.dry_run and record.posted_inline == 0 and record.confirmed == 1
+    assert gh.created == [] and record.usage["verifier"].calls == 1

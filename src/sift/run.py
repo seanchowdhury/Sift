@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
 
+from sift import __version__
 from sift import finder as finder_module
 from sift.approval import (
     Action,
@@ -15,7 +17,6 @@ from sift.approval import (
     Intent,
     KeepApproval,
     Mode,
-    Nothing,
     PriorApproval,
     ReuseOutcome,
     WouldApprove,
@@ -28,13 +29,14 @@ from sift.approval import (
     reuse_outcome,
 )
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
-from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triage
+from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triage, Verified
 from sift.finder import FinderResult
 from sift.github import GitHubError
 from sift.llm import Budget, ModelClient, finder_cost_usd
 from sift.render import CheckConclusion, CheckOutput, RenderedReview, check_output, patch_lines, render_review
 from sift.scope import decide_scope
 from sift.triage import FINGERPRINT_MARKER, triage
+from sift.usage import NO_ACTION, RunRecord, TriggerKind, build_record
 from sift.verify import verify_all
 
 log = logging.getLogger("sift")
@@ -44,6 +46,7 @@ WRITE_ROLES = frozenset({"admin", "maintain", "write"})
 
 Finder = Callable[[str, SiftConfig, str], Awaitable[FinderResult]]
 ModelFactory = Callable[[Budget], ModelClient]
+Clock = Callable[[], datetime]
 
 
 class GitHubApi(Protocol):
@@ -86,11 +89,22 @@ class Findings:
 
 @dataclass(frozen=True)
 class RunResult:
+    record: RunRecord
     skipped: str | None = None
     review: RenderedReview | None = None
     event: str = "COMMENT"
-    action: Action = Nothing()
+    action: Action = NO_ACTION
     check: CheckOutput | None = None
+
+
+def trigger_kind(trigger: Trigger) -> TriggerKind:
+    if not trigger.manual:
+        return "pull_request"
+    return "comment" if trigger.actor is not None else "cli"
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 def _is_bot(item: Mapping, bot_login: str) -> bool:
@@ -137,11 +151,11 @@ def _post_check(gh: GitHubApi, pr: PullRequestFacts, output: CheckOutput) -> Non
 
 
 def _skip(gh: GitHubApi, pr: PullRequestFacts, settings: Settings, reason: str, *,
-          conclusion: CheckConclusion, title: str) -> RunResult:
+          conclusion: CheckConclusion, title: str) -> CheckOutput:
     check = CheckOutput(conclusion, title, reason)
     if not settings.dry_run and not pr.is_fork:
         _post_check(gh, pr, check)
-    return RunResult(skipped=reason, check=check)
+    return check
 
 
 async def _reuse_outcome(gh: GitHubApi, pr: PullRequestFacts, prior: PriorApproval, cfg: SiftConfig,
@@ -176,23 +190,40 @@ async def _default_find(pr_url: str, cfg: SiftConfig, token: str) -> FinderResul
 
 
 async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_factory: ModelFactory,
-              find: Finder = _default_find) -> RunResult:
+              find: Finder = _default_find, now: Clock = utc_now) -> RunResult:
+    started_at = now()
+    pr = gh.pull_request(trigger.pr_number)
+
+    def finish(*, skipped: str | None = None, review: RenderedReview | None = None, event: str = "COMMENT",
+               action: Action = NO_ACTION, check: CheckOutput | None = None, budget: Budget | None = None,
+               findings: Findings | None = None, candidates: int = 0, verified: Sequence[Verified] = ()) -> RunResult:
+        record = build_record(
+            sift_version=__version__, repository=pr.base_repo, pr_number=pr.number, head_sha=pr.head_sha,
+            trigger=trigger_kind(trigger), started_at=started_at.isoformat(timespec="seconds"),
+            finished_at=now().isoformat(timespec="seconds"), mode=settings.mode, dry_run=settings.dry_run,
+            usage=budget.usage if budget else {}, skipped=skipped,
+            files_reviewed=findings.files_reviewed if findings else 0, candidates=candidates, verified=verified,
+            triage=findings.triage if findings else None, coverage=findings.coverage if findings else Coverage(),
+            action=action, check=check)
+        return RunResult(record, skipped, review, event, action, check)
+
     if trigger.manual and trigger.actor is not None:
         role = gh.permission(trigger.actor)
         if role not in WRITE_ROLES:
-            return RunResult(skipped=f"{trigger.actor} has {role} permission; `/sift review` needs write access")
+            return finish(skipped=f"{trigger.actor} has {role} permission; `/sift review` needs write access")
 
-    pr = gh.pull_request(trigger.pr_number)
     files = gh.changed_files(pr.number)
     try:
         cfg = parse_config(gh.file_text(CONFIG_PATH, pr.base_sha), gh.file_text(GUIDANCE_PATH, pr.base_sha))
     except ConfigError as error:
-        return _skip(gh, pr, settings, f"{CONFIG_PATH} on the base branch is invalid: {error}",
-                     conclusion="failure", title="Invalid config")
+        reason = f"{CONFIG_PATH} on the base branch is invalid: {error}"
+        return finish(skipped=reason, check=_skip(gh, pr, settings, reason, conclusion="failure",
+                                                  title="Invalid config"))
 
     scope = decide_scope(pr, files, cfg.scope, manual=trigger.manual)
     if not scope.review:
-        return _skip(gh, pr, settings, scope.reason, conclusion="neutral", title="Skipped")
+        return finish(skipped=scope.reason, check=_skip(gh, pr, settings, scope.reason, conclusion="neutral",
+                                                        title="Skipped"))
     reviewable = {f.path for f in scope.files}
 
     budget = Budget(cfg.budget.max_usd_per_review)
@@ -225,8 +256,10 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
     check = check_output(result, cfg.check.fail_on, coverage)
     if settings.dry_run:
         rendered, event = _render(findings, action, prior, pr)
-        return RunResult(review=rendered, event=event, action=action, check=check)
-    return _publish(gh, pr, findings, action, prior, check)
+    else:
+        rendered, event, action = _publish(gh, pr, findings, action, prior, check)
+    return finish(review=rendered, event=event, action=action, check=check, budget=budget, findings=findings,
+                  candidates=len(finder_result.candidates), verified=verified)
 
 
 def _approval_event(action: Action, prior: PriorApproval | None, pr: PullRequestFacts) -> tuple[str, str | None]:
@@ -246,8 +279,9 @@ def _render(findings: Findings, action: Action, prior: PriorApproval | None,
     return rendered, event
 
 
-def _publish(gh: GitHubApi, pr: PullRequestFacts, findings: Findings, action: Action,
-             prior: PriorApproval | None, check: CheckOutput) -> RunResult:
+def _publish(gh: GitHubApi, pr: PullRequestFacts, findings: Findings, action: Action, prior: PriorApproval | None,
+             check: CheckOutput) -> tuple[RenderedReview, str, Action]:
+    """Post the review and the check. Returns what was posted, and the action that actually happened."""
     if isinstance(action, Dismiss) and prior is not None and prior.state == "approved":
         try:
             gh.dismiss_review(pr.number, action.review_id, f"Sift: {action.reason}.")
@@ -269,4 +303,4 @@ def _publish(gh: GitHubApi, pr: PullRequestFacts, findings: Findings, action: Ac
         action = WouldApprove(f"submitting the approval failed: {error}")
         rendered, event = post(action)
     _post_check(gh, pr, check)
-    return RunResult(review=rendered, event=event, action=action, check=check)
+    return rendered, event, action

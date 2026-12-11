@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from conftest import make_record
 
 from sift.__main__ import Ignored, format_dry_run, main, parse_event
 from sift.approval import WouldNotApprove
@@ -43,6 +44,7 @@ def test_unhandled_event_names_are_ignored():
 
 def test_dry_run_output_shows_the_review_inline_comments_decision_and_check():
     result = RunResult(
+        make_record(),
         review=RenderedReview("the body", (InlineComment("a.py", 12, 10, "inline text"),)),
         event="COMMENT", action=WouldNotApprove(("too big",)), check=CheckOutput("failure", "1 finding(s)", "details"))
     text = format_dry_run(result)
@@ -52,7 +54,7 @@ def test_dry_run_output_shows_the_review_inline_comments_decision_and_check():
 
 
 def test_dry_run_output_for_a_skipped_pr_says_why():
-    assert "Skipped: draft PR" in format_dry_run(RunResult(skipped="draft PR"))
+    assert "Skipped: draft PR" in format_dry_run(RunResult(make_record(), skipped="draft PR"))
 
 
 def test_missing_token_or_bad_url_exit_with_a_usage_error(capsys):

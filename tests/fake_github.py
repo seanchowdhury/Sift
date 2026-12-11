@@ -32,6 +32,12 @@ class FakeGitHub:
         self.created: list[dict] = []
         self.dismissed: list[tuple[int, str]] = []
         self.checks: list[dict] = []
+        self.threads: list[dict] = []
+        self.replies: list[tuple[int, str]] = []
+        self.resolve_log: list[str] = []
+        self.unresolve_log: list[str] = []
+        self.threads_unreadable = False
+        self.thread_writes_fail = False
         self._next_id = 100
 
     def _id(self) -> int:
@@ -74,8 +80,45 @@ class FakeGitHub:
         self.review_log.append({"id": review_id, "state": "APPROVED" if event == "APPROVE" else "COMMENTED",
                                 "body": body, "user": {"login": BOT}})
         for comment in comments:
-            self.comment_log.append({"id": self._id(), "body": comment["body"], "user": {"login": BOT}})
+            comment_id = self._id()
+            self.comment_log.append({"id": comment_id, "body": comment["body"], "user": {"login": BOT}})
+            self.threads.append({
+                "id": f"T{comment_id}", "isResolved": False, "isOutdated": False, "path": comment["path"],
+                "line": comment["line"], "originalLine": comment["line"], "resolvedBy": None,
+                "comments": {"nodes": [{"databaseId": comment_id, "body": comment["body"],
+                                        "diffHunk": f"@@ -1 +1 @@\n+do_thing_{comment['line']}()",
+                                        "originalCommit": {"oid": commit_id}}]}})
         return {"id": review_id}
+
+    def review_threads(self, number):
+        if self.threads_unreadable:
+            raise GitHubError(200, "GraphQL: Resource not accessible by integration")
+        return [dict(t) for t in self.threads]
+
+    def _thread(self, thread_id):
+        return next(t for t in self.threads if t["id"] == thread_id)
+
+    def resolve_thread(self, thread_id):
+        if self.thread_writes_fail:
+            raise GitHubError(403, "Resource not accessible by integration")
+        self.resolve_log.append(thread_id)
+        self._thread(thread_id).update(isResolved=True, resolvedBy={"login": BOT.removesuffix("[bot]")})
+
+    def unresolve_thread(self, thread_id):
+        if self.thread_writes_fail:
+            raise GitHubError(403, "Resource not accessible by integration")
+        self.unresolve_log.append(thread_id)
+        self._thread(thread_id).update(isResolved=False, resolvedBy=None)
+
+    def reply_to_comment(self, number, comment_id, body):
+        self.replies.append((comment_id, body))
+
+    def resolve_as(self, thread_id: str, login: str) -> None:
+        """A person resolves a thread in the GitHub UI."""
+        self._thread(thread_id).update(isResolved=True, resolvedBy={"login": login})
+
+    def thread_ids(self) -> list[str]:
+        return [t["id"] for t in self.threads]
 
     def dismiss_review(self, number, review_id, message):
         if self.reject_dismissals:

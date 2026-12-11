@@ -15,6 +15,6 @@ def average_order(totals: list[float]) -> float:
 
 
 def apply_discount(price: float, percent: float) -> float:
-    if percent > 100:
+    if percent < 0 or percent > 100:
         raise ValueError("percent must be at most 100")
     return price - price * percent / 100

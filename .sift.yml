@@ -1,0 +1,8 @@
+# Sift settings for this repository. Sift reads this file from the PR's base branch.
+# This repo only has an Anthropic key, so every role runs on Anthropic. See examples/.sift.yml for all options.
+version: 1
+
+roles:
+  finder: anthropic/claude-sonnet-5-5
+  verifier: anthropic/claude-opus-5-5
+  summarizer: anthropic/claude-haiku-5-5

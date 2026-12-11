@@ -164,6 +164,7 @@ def _coverage(finder_result: FinderResult, verified: Sequence, reviewable: set[s
     rejections = [v.verdict for v in verified if isinstance(v.verdict, Rejected)]
     return Coverage(
         failed_passes=finder_result.failed_passes,
+        no_pass_completed=finder_result.failed_passes > 0 and finder_result.completed_passes == 0,
         unreviewed_files=tuple(sorted(finder_result.unreviewed_files & reviewable)),
         budget_exhausted=any(r.kind == "budget" for r in rejections),
         verifier_errors=sum(r.kind == "error" for r in rejections),

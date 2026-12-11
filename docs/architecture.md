@@ -148,13 +148,13 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `approval.py` | policy, reuse rule, intent prompt, `decide` | yes except the intent call |
 | `render.py` | review body, inline comments, check run text | yes |
 | `github.py` | the REST calls Sift makes | boundary |
+| `spend.py` | this month's spend from run records, the monthly cap decision, its PR notice | yes except `month_spend` |
 | `run.py` | the one orchestration shell | no |
 | `__main__.py` | read the Actions event and env, call `run` | boundary |
 
 ## Deferred from v1
 
 - Resolving Sift's own comments when their lines are fixed (needs GraphQL review threads).
-- The monthly cost cap (needs state across runs). The per-review cap ships.
 - The 30 to 50 PR benchmark that picks the default model pairing.
 - Fork PRs through `pull_request_target`.
 
@@ -205,3 +205,9 @@ class RunRecord:                          # schema_version 1, serialized with to
 - One row per PR: runs, findings posted, cost, last approval action.
 
 Aggregation is a pure function over `Sequence[RunRecord]`; only artifact listing and download touch the network. `examples/report-workflow.yml` runs it weekly and writes the report to the job summary.
+
+### Monthly budget (`spend.py`)
+
+When `budget.monthly_usd` is set, `run` checks it after the scope decision and before any model call. The run records are the state: `month_spend` reuses the report's artifact reader for artifacts created since the first of the month (UTC) and keeps records that finished in it. `decide` is pure. It skips when the spend has reached the budget, or when the spend plus an estimate would go over. The estimate is the mean `total_usd` of the month's last 20 reviewed runs, capped at `max_usd_per_review`, or `max_usd_per_review` when there are none.
+
+A skip posts a `neutral` check and a PR comment with a hidden `<!-- sift:budget month=YYYY-MM -->` marker, so automatic runs comment once per PR per month. A `/sift review` command always gets a comment. If the records cannot be listed (usually a missing `actions: read`), the run skips and says so rather than reviewing unchecked.

@@ -10,6 +10,7 @@ permissions:
   contents: read
   pull-requests: write
   checks: write
+  actions: read # lets Sift add up its run records when `budget.monthly_usd` is set
 
 jobs:
   sift:

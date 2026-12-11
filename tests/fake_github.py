@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import io
+import zipfile
+
 from fakes import FakeModel
 
 from sift.finder import FinderResult
@@ -32,6 +35,10 @@ class FakeGitHub:
         self.created: list[dict] = []
         self.dismissed: list[tuple[int, str]] = []
         self.checks: list[dict] = []
+        self.issue_log: list[dict] = []
+        self.artifact_log: list[dict] = []
+        self.zips: dict[int, bytes] = {}
+        self.artifacts_error: GitHubError | None = None
         self._next_id = 100
 
     def _id(self) -> int:
@@ -89,6 +96,31 @@ class FakeGitHub:
         self.checks.append({"head_sha": head_sha, "name": name, "conclusion": conclusion, "title": title,
                             "summary": summary})
         return {}
+
+    def issue_comments(self, number):
+        return list(self.issue_log)
+
+    def create_issue_comment(self, number, body):
+        self.issue_log.append({"id": self._id(), "body": body, "user": {"login": BOT}})
+        return {}
+
+    def artifacts(self):
+        if self.artifacts_error:
+            raise self.artifacts_error
+        return iter(self.artifact_log)
+
+    def artifact_zip(self, artifact_id):
+        return self.zips[artifact_id]
+
+    def seed_record(self, record, created_at: str | None = None) -> None:
+        """Upload a run record the way the action does, as a `sift-run-*` artifact."""
+        artifact_id = self._id()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zipped:
+            zipped.writestr("sift-run.json", record.to_json())
+        self.zips[artifact_id] = buffer.getvalue()
+        self.artifact_log.insert(0, {"id": artifact_id, "name": f"sift-run-{record.pr_number}-{artifact_id}-1",
+                                     "created_at": created_at or record.finished_at, "expired": False})
 
     def seed_approval(self, commit: str, state: str = "APPROVED") -> int:
         review_id = self._id()

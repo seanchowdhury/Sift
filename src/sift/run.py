@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
 from sift import __version__
 from sift import finder as finder_module
+from sift import spend as spend_module
 from sift.approval import (
     Action,
     Approve,
@@ -62,6 +63,10 @@ class GitHubApi(Protocol):
     def create_review(self, number: int, *, commit_id: str, body: str, event: str, comments: list[dict]) -> dict: ...
     def dismiss_review(self, number: int, review_id: int, message: str) -> None: ...
     def create_check_run(self, *, head_sha: str, name: str, conclusion: str, title: str, summary: str) -> dict: ...
+    def issue_comments(self, number: int) -> list[dict]: ...
+    def create_issue_comment(self, number: int, body: str) -> dict: ...
+    def artifacts(self) -> Iterator[dict]: ...
+    def artifact_zip(self, artifact_id: int) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -158,6 +163,37 @@ def _skip(gh: GitHubApi, pr: PullRequestFacts, settings: Settings, reason: str, 
     return check
 
 
+def _over_budget(gh: GitHubApi, pr: PullRequestFacts, cfg: SiftConfig, settings: Settings, trigger: Trigger,
+                 now: datetime) -> tuple[str, CheckOutput] | None:
+    """Why the monthly budget stops this review, and the check that says so. None when it may go ahead.
+
+    A skip is never silent: the `sift` check says why, and so does a PR comment, posted once per PR per month
+    unless someone asked for the review with `/sift review`.
+    """
+    assert cfg.budget.monthly_usd is not None
+    try:
+        spend = spend_module.month_spend(gh, now)
+    except GitHubError as error:
+        reason, title = spend_module.unreadable_reason(error), "Budget unknown"
+        month = spend_module.month_start(now)
+    else:
+        decision = spend_module.decide(spend, cfg.budget.monthly_usd, cfg.budget.max_usd_per_review)
+        log.info("monthly budget: $%.4f of $%.2f spent, next review about $%.4f", decision.spent_usd,
+                 decision.limit_usd, decision.estimate_usd)
+        if decision.allowed:
+            return None
+        reason, title, month = decision.reason or "", "Monthly budget reached", spend.month_start
+    check = _skip(gh, pr, settings, reason, conclusion="neutral", title=title)
+    if not settings.dry_run and not pr.is_fork:
+        try:
+            comments = [] if trigger.manual else gh.issue_comments(pr.number)
+            if not spend_module.noticed_this_month(comments, settings.bot_login, month):
+                gh.create_issue_comment(pr.number, spend_module.budget_notice(reason, month))
+        except GitHubError as error:
+            log.warning("could not post the budget comment: %s", error)
+    return reason, check
+
+
 async def _reuse_outcome(gh: GitHubApi, pr: PullRequestFacts, prior: PriorApproval, cfg: SiftConfig,
                          client: ModelClient, policy_passed: bool) -> ReuseOutcome:
     rule = parse_reuse_rule(cfg.approval.reuse)
@@ -225,6 +261,9 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
         return finish(skipped=scope.reason, check=_skip(gh, pr, settings, scope.reason, conclusion="neutral",
                                                         title="Skipped"))
     reviewable = {f.path for f in scope.files}
+
+    if cfg.budget.monthly_usd is not None and (stopped := _over_budget(gh, pr, cfg, settings, trigger, started_at)):
+        return finish(skipped=stopped[0], check=stopped[1])
 
     budget = Budget(cfg.budget.max_usd_per_review)
     client = model_factory(budget)

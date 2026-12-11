@@ -29,7 +29,8 @@ def test_example_workflow_reads_approvals_from_the_variable_and_skips_forks():
     step = workflow["jobs"]["sift"]["steps"][0]
     assert step["with"]["approvals"] == "${{ vars.SIFT_APPROVALS }}"
     assert "head.repo.full_name == github.repository" in workflow["jobs"]["sift"]["if"]
-    assert workflow["permissions"] == {"contents": "read", "pull-requests": "write", "checks": "write"}
+    assert workflow["permissions"] == {"contents": "read", "pull-requests": "write", "checks": "write",
+                                       "actions": "read"}
 
 
 def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():

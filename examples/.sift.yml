@@ -60,6 +60,11 @@ budget:
   # Hard cap on model spend for one review, finder included. When it runs out the review is
   # marked incomplete and cannot approve.
   max_usd_per_review: 1.0
+  # Monthly cap in USD across all runs in this repository, from the run records Sift uploads. Before each
+  # review Sift adds up this calendar month's spend (UTC) and skips the review, saying why on the PR, if
+  # the budget is used up or this review would likely go over it. Needs `actions: read` in the workflow.
+  # null means no monthly cap.
+  monthly_usd: null
 
 check:
   # The `sift` check fails when a finding at this severity or above survived. Use `never` to never fail.

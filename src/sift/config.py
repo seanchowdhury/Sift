@@ -108,6 +108,7 @@ class ApprovalPolicy:
 @dataclass(frozen=True)
 class BudgetConfig:
     max_usd_per_review: float = 1.0
+    monthly_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -236,11 +237,19 @@ def _parse_approval(raw: Mapping[str, Any]) -> ApprovalPolicy:
     )
 
 
+def _positive(value: Any, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ConfigError(f"`{where}` must be a positive number")
+    return float(value)
+
+
 def _parse_budget(raw: Mapping[str, Any]) -> BudgetConfig:
-    usd = _section(raw, "budget", {"max_usd_per_review"}).get("max_usd_per_review", 1.0)
-    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or usd <= 0:
-        raise ConfigError("`budget.max_usd_per_review` must be a positive number")
-    return BudgetConfig(max_usd_per_review=float(usd))
+    s = _section(raw, "budget", {"max_usd_per_review", "monthly_usd"})
+    monthly = s.get("monthly_usd")
+    return BudgetConfig(
+        max_usd_per_review=_positive(s.get("max_usd_per_review", 1.0), "budget.max_usd_per_review"),
+        monthly_usd=None if monthly is None else _positive(monthly, "budget.monthly_usd"),
+    )
 
 
 def _parse_check(raw: Mapping[str, Any]) -> CheckConfig:

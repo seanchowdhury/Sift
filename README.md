@@ -26,6 +26,7 @@ Create an App with no webhook and these repository permissions:
 | Pull requests | Read and write |
 | Checks | Read and write |
 | Contents | Read |
+| Actions | Read (only needed for the monthly budget) |
 
 Install it on the repository. Save the App ID as the Actions variable `SIFT_APP_ID`. Generate a private key and save it as the Actions secret `SIFT_APP_PRIVATE_KEY`.
 
@@ -70,6 +71,31 @@ For a weekly total, copy [`examples/report-workflow.yml`](examples/report-workfl
 
 Records that cannot be read, or that come from another record version, are counted in the report and left out of the totals. Local runs, dry runs included, write the record to `SIFT_RECORD_PATH` (default `./sift-run.json`) and say where. A run that crashes leaves an `error` record with no cost figures.
 
+## Monthly budget
+
+Set `budget.monthly_usd` in `.sift.yml` on the default branch to cap what Sift spends in a calendar month (UTC). Before each review, Sift adds up this month's run records and estimates what the next review will cost. The estimate is the average of the month's last 20 reviews, never above `budget.max_usd_per_review`. With no reviews yet this month, it is `budget.max_usd_per_review`.
+
+Sift skips the review when the month's spend has reached the budget, or when the spend plus the estimate would go over it. A skip is never silent:
+
+- The `sift` check is `neutral` with the title "Monthly budget reached". Its summary says what was spent, the budget, and when reviews resume.
+- Sift comments on the PR once per month with the same explanation. A `/sift review` comment always gets its own reply.
+- The run record is `skipped` with the reason, so `sift report` counts it.
+
+If Sift cannot read its run records, it skips the review and says so, because it cannot check the budget. The workflow needs `actions: read`, which the example workflow has. With a GitHub App, give the App read access to Actions.
+
+### What the budget counts
+
+The budget adds up Sift's own run records: the tokens each run logged, priced at the model's list price. It does not ask your provider for the key's real usage. Reading real usage from Anthropic needs an Admin API key, which can manage the whole organization and is too powerful to keep in CI.
+
+So the budget has gaps:
+
+- It counts only Sift's spend, not other uses of the same API key.
+- A run that crashed before writing its record counts nothing.
+- Calls that LiteLLM cannot price count nothing.
+- Two reviews that start at the same moment both see the same spend, so the month can go over by about one review per concurrent run.
+
+For a hard guarantee, set a spend limit on the provider side, such as a workspace spend limit in the Anthropic Console for the workspace the key belongs to. Sift's budget is the per-repository cap that explains itself on the PR. The provider limit is the backstop.
+
 ## Config reference
 
 Every key is optional. Unknown keys are errors.
@@ -97,6 +123,7 @@ Every key is optional. Unknown keys are errors.
 | `approval.required_labels` | `[]` | If set, the PR needs all of them. |
 | `approval.reuse` | `diff <= same_intent AND review = pass` | When an earlier approval survives a push. |
 | `budget.max_usd_per_review` | `1.0` | Spend cap for one review, finder included. |
+| `budget.monthly_usd` | `null` | Spend cap for the calendar month across all reviews. `null` for no cap. See [Monthly budget](#monthly-budget). |
 | `check.fail_on` | `blocker` | The check fails at this severity or above. `never` disables failing. |
 
 Lockfiles, build output, minified files and generated code are always ignored. Workflows, `.github/actions`, `CODEOWNERS`, `.sift.yml`, `REVIEW.md` and `.pr_agent.toml` are always protected from approval.
@@ -161,7 +188,8 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 - GitHub pull requests only.
 - Fork PRs are skipped. Reviewing them safely needs `pull_request_target`, which Sift does not support yet.
 - Sift does not resolve its own comments when the lines are fixed. That needs GraphQL review threads.
-- There is no monthly cost cap. The per-review cap works. A cap across runs needs state.
+- The monthly budget counts Sift's own records, not the provider's bill. See [What the budget counts](#what-the-budget-counts).
+- With a monthly budget set, each run downloads this month's run records. On a very busy repository that adds time to every run.
 - The default model pairing is a starting point. A 30 to 50 PR benchmark has not been run.
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.
 - 👎 dismisses inline comments only, and only from users with write access who are not the PR author. Findings on lines outside the diff go into the review body and cannot be dismissed.

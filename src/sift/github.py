@@ -149,6 +149,12 @@ class GitHub:
         self._json("PUT", f"/pulls/{number}/reviews/{review_id}/dismissals",
                    json={"message": message, "event": "DISMISS"})
 
+    def issue_comments(self, number: int) -> list[dict]:
+        return list(self._paginate(f"/issues/{number}/comments"))
+
+    def create_issue_comment(self, number: int, body: str) -> dict:
+        return self._json("POST", f"/issues/{number}/comments", json={"body": body})
+
     def create_check_run(self, *, head_sha: str, name: str, conclusion: str, title: str, summary: str) -> dict:
         return self._json("POST", "/check-runs", json={
             "name": name, "head_sha": head_sha, "status": "completed", "conclusion": conclusion,

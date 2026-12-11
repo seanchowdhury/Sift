@@ -1,0 +1,207 @@
+"""Turn the pipeline's results into GitHub text: inline comments, the review body, the check run."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal
+
+from sift.approval import (
+    Action,
+    Approve,
+    Dismiss,
+    KeepApproval,
+    Nothing,
+    WouldApprove,
+    WouldNotApprove,
+    approval_marker,
+    withdrawn_marker,
+)
+from sift.domain import Coverage, Finding, Severity, Span, Triage
+from sift.triage import fingerprint_marker
+
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_MENTION = re.compile(r"@(?=[\w-])")
+
+
+def patch_lines(patch: str | None) -> frozenset[int]:
+    """New-file line numbers a diff shows (added and context lines), where GitHub accepts a comment."""
+    visible: set[int] = set()
+    line = 0
+    for text in (patch or "").splitlines():
+        hunk = _HUNK.match(text)
+        if hunk:
+            line = int(hunk.group(1))
+        elif line and text.startswith(("+", " ")):
+            visible.add(line)
+            line += 1
+    return frozenset(visible)
+
+
+@dataclass(frozen=True)
+class InlineComment:
+    path: str
+    line: int
+    start_line: int | None
+    body: str
+
+    def as_api(self) -> dict:
+        payload: dict = {"path": self.path, "line": self.line, "side": "RIGHT", "body": self.body}
+        if self.start_line is not None:
+            payload |= {"start_line": self.start_line, "start_side": "RIGHT"}
+        return payload
+
+
+def anchor(span: Span, visible: frozenset[int]) -> tuple[int, int | None] | None:
+    """Pick `(line, start_line)` inside the diff for a finding's span, or None when it is outside."""
+    shown = [n for n in range(span.start, span.end + 1) if n in visible]
+    if not shown:
+        return None
+    if len(shown) == span.end - span.start + 1 and len(shown) > 1:
+        return span.end, span.start
+    return shown[0], None
+
+
+def _clean(text: str) -> str:
+    """Keep model text from pinging people or forging Sift's hidden markers."""
+    return _MENTION.sub("@​", text.replace("<!--", "&lt;!--"))
+
+
+def _fence(code: str) -> str:
+    longest = max((len(m) for m in re.findall(r"`+", code)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _badge(severity: Severity) -> str:
+    return severity.label.capitalize()
+
+
+def finding_text(finding: Finding, *, dismissible: bool) -> str:
+    candidate = finding.candidate
+    parts = [f"**{_badge(finding.severity)}** · {_clean(candidate.title)}", _clean(candidate.body)]
+    if candidate.suggestion:
+        fence = _fence(candidate.suggestion)
+        parts.append(f"<details><summary>Suggested change</summary>\n\n{fence}\n{_clean(candidate.suggestion)}"
+                     f"\n{fence}\n</details>")
+    found_by = ", ".join((candidate.lens, *finding.also_found_by))
+    hint = " React with 👎 to dismiss this finding." if dismissible else ""
+    parts.append(f"<sub>Found by: {found_by}.{hint}</sub>")
+    return "\n\n".join(parts)
+
+
+def inline_comment(finding: Finding, visible: frozenset[int]) -> InlineComment | None:
+    placed = anchor(finding.span, visible)
+    if placed is None:
+        return None
+    line, start = placed
+    return InlineComment(finding.span.path, line, start,
+                         finding_text(finding, dismissible=True) + "\n" + fingerprint_marker(finding.fingerprint))
+
+
+@dataclass(frozen=True)
+class RenderedReview:
+    body: str
+    comments: tuple[InlineComment, ...]
+
+
+def _approval_text(action: Action) -> str:
+    match action:
+        case Approve(reason):
+            return f"**Approved.** {reason.capitalize()}."
+        case KeepApproval(reason):
+            return f"**Earlier approval kept.** {reason.capitalize()}."
+        case Dismiss(_, reason):
+            return f"**Earlier approval withdrawn.** {reason.capitalize()}. A person must approve this PR."
+        case WouldApprove(reason):
+            return f"**Sift would approve this PR.** No approval was submitted ({reason})."
+        case WouldNotApprove(reasons):
+            return "**Sift would not approve this PR:**\n" + "\n".join(f"- {r}" for r in reasons)
+        case Nothing():
+            return ""
+
+
+def _marker_for(action: Action, approval_sha: str | None) -> str:
+    if isinstance(action, Dismiss):
+        return withdrawn_marker(action.review_id)
+    return approval_marker(approval_sha) if approval_sha else ""
+
+
+def _one_line(finding: Finding) -> str:
+    return f"- **{_badge(finding.severity)}** `{finding.span}` · {_clean(finding.candidate.title)}"
+
+
+def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,
+                  visible: Mapping[str, frozenset[int]], approval_sha: str | None = None) -> RenderedReview:
+    """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves."""
+    comments: list[InlineComment] = []
+    outside: list[Finding] = []
+    for finding in triage.inline:
+        comment = inline_comment(finding, visible.get(finding.span.path, frozenset()))
+        if comment:
+            comments.append(comment)
+        else:
+            outside.append(finding)
+
+    posted = len(triage.inline)
+    if posted:
+        headline = f"Sift reviewed {files_reviewed} file(s) and found {posted} issue(s) worth a comment."
+    elif triage.summary or triage.carried:
+        headline = f"Sift reviewed {files_reviewed} file(s) and found nothing new worth a comment."
+    else:
+        headline = f"Sift reviewed {files_reviewed} file(s) and found nothing worth a comment."
+    sections = [headline]
+
+    if outside:
+        sections.append("**Findings on lines outside the diff**\n\n" + "\n\n".join(
+            f"`{f.span}`\n\n{finding_text(f, dismissible=False)}\n{fingerprint_marker(f.fingerprint)}"
+            for f in outside))
+    if triage.summary:
+        sections.append(f"<details><summary>{len(triage.summary)} more finding(s) not posted inline</summary>\n\n"
+                        + "\n".join(_one_line(f) for f in triage.summary) + "\n\n</details>")
+    if coverage.problems:
+        sections.append("**This review is incomplete:** " + "; ".join(coverage.problems) + ".")
+    approval = _approval_text(action)
+    if approval:
+        sections.append(approval)
+
+    notes = []
+    if triage.carried:
+        notes.append(f"{triage.repeats} earlier finding(s) still present")
+    if triage.dismissed:
+        notes.append(f"{triage.dismissed} dismissed")
+    if triage.rejected:
+        notes.append(f"{triage.rejected} rejected on verification")
+    if notes:
+        sections.append("<sub>" + " · ".join(notes) + "</sub>")
+    marker = _marker_for(action, approval_sha)
+    if marker:
+        sections.append(marker)
+    return RenderedReview(body="\n\n".join(sections), comments=tuple(comments))
+
+
+CheckConclusion = Literal["success", "neutral", "failure"]
+
+
+@dataclass(frozen=True)
+class CheckOutput:
+    conclusion: CheckConclusion
+    title: str
+    summary: str
+
+
+def check_output(triage: Triage, fail_on: Severity | None, coverage: Coverage) -> CheckOutput:
+    survivors = triage.survivors
+    if fail_on is not None and any(f.severity >= fail_on for f in survivors):
+        conclusion: CheckConclusion = "failure"
+    elif survivors or not coverage.complete:
+        conclusion = "neutral"
+    else:
+        conclusion = "success"
+
+    title = f"{len(survivors)} finding(s)" if survivors else "No findings"
+    lines = [title + "."]
+    lines += [_one_line(f) for f in survivors]
+    if not coverage.complete:
+        lines.append("Incomplete review: " + "; ".join(coverage.problems) + ".")
+    return CheckOutput(conclusion, title, "\n".join(lines))

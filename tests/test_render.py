@@ -17,10 +17,11 @@ PATCH = "@@ -10,4 +10,5 @@ def f():\n a\n-b\n+b2\n+b3\n c\n d\n@@ -40,2 +41,3 @@
 FULL = Coverage()
 
 
-def render(triage, action=None, coverage=FULL, visible=None, approval_sha=None):
+def render(triage, action=None, coverage=FULL, visible=None, approval_sha=None, **threads):
     action = Nothing() if action is None else action
     visible = {"app/db.py": patch_lines(PATCH)} if visible is None else visible
-    return render_review(triage, action, coverage, files_reviewed=3, visible=visible, approval_sha=approval_sha)
+    return render_review(triage, action, coverage, files_reviewed=3, visible=visible, approval_sha=approval_sha,
+                         **threads)
 
 
 def test_patch_lines_lists_added_and_context_lines_on_the_new_side():
@@ -117,9 +118,9 @@ def test_dismissal_text_and_withdrawn_marker():
 
 def test_incomplete_review_is_called_out_and_counts_are_reported():
     body = render(make_triage(carried=[make_finding()], dismissed=2, rejected=4),
-                  coverage=Coverage(failed_passes=1)).body
+                  coverage=Coverage(failed_passes=1), earlier_open=1).body
     assert "incomplete" in body and "1 finder pass(es) failed" in body
-    assert "1 earlier finding(s) still present" in body and "2 dismissed" in body and "4 rejected" in body
+    assert "1 earlier finding(s) still open" in body and "2 dismissed" in body and "4 rejected" in body
 
 
 class TestCheckOutput:

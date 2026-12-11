@@ -182,6 +182,6 @@ def plan(threads: Collection[EarlierThread], refound: Collection[str], rechecks:
                     still_open.append(thread)
                 elif thread.state == "open":
                     reason = " ".join(result.reason.split())[:MAX_REPLY_REASON]
-                    actions.append(Resolve(thread, _reply(f"Fixed in {sha}: {reason}" if reason
-                                                          else f"Fixed in {sha}.")))
+                    actions.append(Resolve(thread, _reply(f"Fixed as of {sha}: {reason}" if reason
+                                                          else f"Fixed as of {sha}.")))
     return ThreadPlan(tuple(actions), tuple(still_open), sum(isinstance(a, Resolve) for a in actions))

@@ -7,6 +7,8 @@ on:
     types: [created]
 
 permissions:
+  # GitHub only lets a token resolve review threads with contents: write. With read, Sift still reviews
+  # but leaves fixed threads open and says so in the review.
   contents: write
   pull-requests: write
   checks: write

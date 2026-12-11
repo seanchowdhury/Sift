@@ -136,7 +136,7 @@ def test_plan_rules(state, refound, recheck, action, counts):
 
 def test_replies_say_why_in_a_sentence_and_name_the_short_commit():
     (resolve,) = plan([thread()], set(), RECHECKS["fixed"], HEAD).actions
-    assert resolve.reply == "Fixed in abcdef0: the query is parameterized now"
+    assert resolve.reply == "Fixed as of abcdef0: the query is parameterized now"
     (reopen,) = plan([thread("resolved_by_sift")], {FP}, {}, HEAD).actions
     assert reopen.reply == "This is back in abcdef0."
 

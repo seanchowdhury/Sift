@@ -70,7 +70,7 @@ def test_a_fixed_finding_is_resolved_with_a_reason_and_approval_follows():
     assert gh.resolve_log == [thread_id] and gh.threads[0]["isResolved"]
     ((comment_id, reply),) = gh.replies
     assert comment_id == gh.comment_log[0]["id"]
-    assert reply == "Fixed in ddddddd: the query is parameterized now"
+    assert reply == "Fixed as of ddddddd: the query is parameterized now"
     assert gh.created[1]["event"] == "APPROVE"
     assert "1 earlier finding(s) fixed and resolved" in gh.created[1]["body"]
     assert (result.record.threads_resolved, result.record.threads_still_open) == (1, 0)
@@ -138,7 +138,7 @@ def test_a_deleted_file_resolves_without_asking_the_model():
     gh.texts.pop("app/db.py")
     push(gh, head=NEW_HEAD, model=model)
     assert rechecks(model) == 0
-    assert gh.replies[0][1] == "Fixed in ddddddd: the file was removed"
+    assert gh.replies[0][1] == "Fixed as of ddddddd: the file was removed"
 
 
 def test_a_file_renamed_away_is_not_called_fixed():
@@ -154,7 +154,7 @@ def test_a_finding_the_finder_raises_again_stays_open_without_a_recheck():
     model = recheck_model()
     push(gh, [blocker()], head=NEW_HEAD, model=model)
     assert rechecks(model) == 0 and gh.resolve_log == [] and gh.created[1]["comments"] == []
-    assert gh.created[1]["event"] == "COMMENT" and "1 earlier finding(s) still present" in gh.created[1]["body"]
+    assert gh.created[1]["event"] == "COMMENT" and "1 earlier finding(s) still open" in gh.created[1]["body"]
 
 
 def test_a_finding_that_comes_back_after_sift_resolved_it_reopens_the_thread():
@@ -225,6 +225,7 @@ def test_a_failed_resolve_is_logged_and_the_review_is_still_posted():
     result = push(gh, head=NEW_HEAD, text=FIXED_SOURCE)
     assert len(gh.created) == 2 and gh.replies == [] and result.record.threads_resolved == 0
     assert "fixed and resolved" not in gh.created[1]["body"]
+    assert "1 earlier finding(s) fixed, but Sift could not resolve their threads" in gh.created[1]["body"]
 
 
 def test_a_dry_run_plans_the_resolve_and_applies_nothing():
@@ -233,7 +234,7 @@ def test_a_dry_run_plans_the_resolve_and_applies_nothing():
     assert gh.resolve_log == [] and gh.replies == [] and len(gh.created) == 1
     assert result.record.threads_resolved == 0
     text = format_dry_run(result)
-    assert "resolve app/db.py:5: Fixed in ddddddd" in text and "0 earlier finding(s) still open" in text
+    assert "resolve app/db.py:5: Fixed as of ddddddd" in text and "0 earlier finding(s) still open" in text
 
 
 def test_a_comment_a_person_wrote_is_never_touched():

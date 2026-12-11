@@ -17,7 +17,8 @@ from sift import __version__
 from sift.approval import Mode
 from sift.github import GitHub
 from sift.llm import LiteLLMClient
-from sift.run import RunResult, Settings, Trigger, run
+from sift.run import RunResult, Settings, Trigger, run, trigger_kind, utc_now
+from sift.usage import RunRecord, error_record, render_summary
 
 PR_EVENT_ACTIONS = frozenset({"opened", "synchronize", "ready_for_review", "reopened"})
 COMMAND = re.compile(r"^\s*/sift review(\s|$)")
@@ -57,6 +58,23 @@ def format_dry_run(result: RunResult) -> str:
     lines += ["", f"=== Approval decision ===\n{result.action}",
               "", f"=== Check run ===\n{result.check.conclusion}: {result.check.summary}"]
     return "\n".join(lines) + "\n"
+
+
+def record_path(env: Mapping[str, str]) -> Path:
+    if env.get("SIFT_RECORD_PATH"):
+        return Path(env["SIFT_RECORD_PATH"])
+    return Path(env.get("RUNNER_TEMP") or ".") / "sift-run.json"
+
+
+def write_record(record: RunRecord, env: Mapping[str, str]) -> Path:
+    """Write the record file, and add its summary to the workflow run page when GitHub gives us one."""
+    path = record_path(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(record.to_json(), encoding="utf-8")
+    if summary := env.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(render_summary(record))
+    return path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -102,14 +120,25 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         github_token=token,
         dry_run=args.dry_run,
     )
-    result = asyncio.run(run(GitHub(token, repository), trigger, settings,
-                             model_factory=lambda budget: LiteLLMClient(budget)))
+    started_at = utc_now()
+    try:
+        result = asyncio.run(run(GitHub(token, repository), trigger, settings,
+                                 model_factory=lambda budget: LiteLLMClient(budget)))
+    except Exception as error:
+        write_record(error_record(
+            sift_version=__version__, repository=repository, pr_number=trigger.pr_number,
+            trigger=trigger_kind(trigger), started_at=started_at.isoformat(timespec="seconds"),
+            finished_at=utc_now().isoformat(timespec="seconds"), mode=settings.mode, dry_run=args.dry_run,
+            error=error), env)
+        raise
+    record_file = write_record(result.record, env)
     if args.dry_run:
         print(format_dry_run(result))
     elif result.skipped:
         print(f"sift: skipped: {result.skipped}")
     else:
         print(f"sift: posted a review ({result.event}); approval: {result.action}")
+    print(f"sift: wrote the run record to {record_file}")
     return 0
 
 

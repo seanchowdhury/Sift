@@ -31,8 +31,8 @@ from sift.approval import (
 )
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
 from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triage, Verified
-from sift.finder import FinderResult
 from sift.github import GitHubError
+from sift.harness import FinderResult
 from sift.llm import Budget, BudgetExceeded, ModelClient, finder_cost_usd
 from sift.render import (
     CheckConclusion,

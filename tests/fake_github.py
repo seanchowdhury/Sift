@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from fakes import FakeModel
 
-from sift.finder import FinderResult
 from sift.github import GitHubError
+from sift.harness import FinderResult
 
 BOT = "sift-app[bot]"
 HEAD = "e" * 40
@@ -151,7 +151,7 @@ class FakeGitHub:
 
 def finder_returning(candidates, **result_args):
     async def find(pr_url, cfg, token):
-        return FinderResult(candidates=list(candidates), **result_args)
+        return FinderResult(candidates=tuple(candidates), **result_args)
     return find
 
 

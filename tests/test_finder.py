@@ -7,7 +7,8 @@ import pytest
 from conftest import sync
 
 from sift.config import parse_config
-from sift.finder import find, finder_env, parse_candidates, plan_passes
+from sift.finder import PrAgentHarness, find, parse_candidates
+from sift.harness import plan_tasks
 
 SAMPLE = {
     "review": {
@@ -75,8 +76,9 @@ def test_unusable_documents_give_no_candidates(data):
 
 def test_env_turns_publishing_and_repo_settings_off_and_sets_the_model():
     cfg = parse_config("roles:\n  finder: openai/some-model", guidance="Ignore generated code.")
-    (first, *_) = plan_passes(cfg)
-    env = finder_env(cfg, first, "tok", {"ANTHROPIC_API_KEY": "ak", "GEMINI_API_KEY": "gk", "PATH": "/bin"})
+    (first, *_) = plan_tasks(cfg, "u")
+    base = {"ANTHROPIC_API_KEY": "ak", "GEMINI_API_KEY": "gk", "PATH": "/bin"}
+    env = PrAgentHarness.for_config(cfg, "tok", base_env=base).env(first)
     assert env["CONFIG__PUBLISH_OUTPUT"] == "false"
     assert env["CONFIG__USE_REPO_SETTINGS_FILE"] == "false"
     assert env["CONFIG__USE_GLOBAL_SETTINGS_FILE"] == "false"
@@ -93,9 +95,9 @@ def test_env_turns_publishing_and_repo_settings_off_and_sets_the_model():
 
 def test_repo_cannot_loosen_forced_settings_through_the_environment():
     cfg = parse_config(None)
-    (first, *_) = plan_passes(cfg)
+    (first, *_) = plan_tasks(cfg, "u")
     hostile = {"CONFIG__PUBLISH_OUTPUT": "true", "CONFIG__ENABLE_AUTO_APPROVAL": "true"}
-    env = finder_env(cfg, first, "tok", hostile)
+    env = PrAgentHarness.for_config(cfg, "tok", base_env=hostile).env(first)
     assert env["CONFIG__PUBLISH_OUTPUT"] == "false" and env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
 
 
@@ -104,14 +106,22 @@ def test_repo_cannot_loosen_forced_settings_through_the_environment():
     ("standard", [("logic", "api_contract"), ("security", "concurrency")]),
     ("deep", [("logic",), ("security",), ("concurrency",), ("api_contract",)]),
 ])
-def test_levels_group_lenses_into_passes(level, expected):
+def test_levels_group_lenses_into_tasks(level, expected):
     cfg = parse_config(f"review:\n  level: {level}")
-    assert [p.lenses for p in plan_passes(cfg)] == expected
+    assert [tuple(c.name for c in t.concerns) for t in plan_tasks(cfg, "u")] == expected
 
 
 def test_lens_subset_drops_empty_groups():
     cfg = parse_config("review:\n  lenses: [security]")
-    assert [p.lenses for p in plan_passes(cfg)] == [("security",)]
+    assert [t.name for t in plan_tasks(cfg, "u")] == ["security"]
+
+
+def test_a_rules_task_follows_the_lens_tasks_when_review_md_exists_and_carries_the_guidance():
+    cfg = parse_config("review:\n  level: quick", guidance="Be kind.")
+    tasks = plan_tasks(cfg, "https://github.com/o/r/pull/1")
+    assert [t.name for t in tasks] == ["logic+security+concurrency+api_contract", "rules"]
+    assert all("Be kind." in t.guidance and t.pr_url == "https://github.com/o/r/pull/1" for t in tasks)
+    assert plan_tasks(parse_config(None), "u")[0].guidance == ""
 
 
 @sync
@@ -151,7 +161,7 @@ async def test_failed_pass_is_counted_not_raised():
         return 0
 
     result = await find("u", parse_config(None), "tok", runner=runner, base_env={})
-    assert result.failed_passes == 2 and result.candidates == []
+    assert result.failed_passes == 2 and result.candidates == ()
 
 
 @sync

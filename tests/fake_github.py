@@ -103,7 +103,7 @@ def finder_returning(candidates, **result_args):
     return find
 
 
-def verifier_by_title(intent: str = "new") -> FakeModel:
+def verifier_by_title(intent: str = "new", **billing) -> FakeModel:
     """Confirms every candidate (severity is the first word of its title, evidence the line it points at)
     and answers intent questions with `intent`."""
     def answer(model, system, user):
@@ -113,5 +113,5 @@ def verifier_by_title(intent: str = "new") -> FakeModel:
         line = user.split("Finding at lines ")[1].split("-")[0]
         return {"verdict": "confirmed", "severity": title.split()[0], "category": "logic", "confidence": 0.9,
                 "evidence": f"do_thing_{line}()", "reason": "yes"}
-    return FakeModel(answer)
+    return FakeModel(answer, **billing)
 

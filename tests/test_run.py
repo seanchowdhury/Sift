@@ -312,7 +312,7 @@ def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approva
     gh = world(config="budget:\n  max_usd_per_review: 0.5\n")
 
     class NeverCalled(LiteLLMClient):
-        async def complete_json(self, model, system, user):
+        async def complete_json(self, role, model, system, user):
             self.budget.check()
             raise AssertionError("the budget should have stopped this call")
 

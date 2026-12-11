@@ -118,7 +118,7 @@ async def verify_all(candidates: Sequence[Candidate], *, model: str, client: Mod
             return reject("refuted", "the line is past the end of the file")
         async with semaphore:
             try:
-                answer = await client.complete_json(model, SYSTEM, build_prompt(candidate, text, guidance))
+                answer = await client.complete_json("verifier", model, SYSTEM, build_prompt(candidate, text, guidance))
             except BudgetExceeded as error:
                 return reject("budget", str(error))
             except Exception as error:

@@ -199,8 +199,10 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
     client = model_factory(budget)
     finder_result = await find(pr.url, cfg, settings.github_token)
     if finder_result.prompt_tokens or finder_result.completion_tokens:
-        budget.charge(finder_cost_usd(cfg.roles.finder, finder_result.prompt_tokens,
-                                      finder_result.completion_tokens))
+        budget.charge("finder", cfg.roles.finder, prompt_tokens=finder_result.prompt_tokens,
+                      completion_tokens=finder_result.completion_tokens, calls=finder_result.completed_passes,
+                      usd=finder_cost_usd(cfg.roles.finder, finder_result.prompt_tokens,
+                                          finder_result.completion_tokens))
 
     verified = await verify_all(
         finder_result.candidates, model=cfg.roles.verifier, client=client,

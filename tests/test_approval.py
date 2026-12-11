@@ -291,6 +291,7 @@ class TestIntent:
                                        fetch_delta=lambda: "-old line\n+new line")
         assert intent is Intent.SAME_INTENT
         (name, system, user), = model.calls
+        assert model.roles == ["summarizer"]
         assert name == "sum/model" and "untrusted" in system
         assert "+old line" in user and "-old line\n+new line" in user
 

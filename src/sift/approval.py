@@ -25,10 +25,10 @@ from typing import TYPE_CHECKING, Literal
 
 from sift import globs
 from sift.domain import Coverage, PullRequestFacts, Triage
-from sift.llm import ModelClient
 
 if TYPE_CHECKING:
     from sift.config import ApprovalPolicy
+    from sift.llm import ModelClient
 
 log = logging.getLogger("sift")
 
@@ -365,7 +365,8 @@ async def classify_intent(client: ModelClient, model: str, *, earlier_pr_diff: s
     if delta is None or max(len(earlier_pr_diff), len(delta)) > MAX_INTENT_DIFF_CHARS:
         return Intent.NEW
     try:
-        return parse_intent(await client.complete_json(model, INTENT_SYSTEM, intent_prompt(earlier_pr_diff, delta)))
+        return parse_intent(await client.complete_json("summarizer", model, INTENT_SYSTEM,
+                                                       intent_prompt(earlier_pr_diff, delta)))
     except Exception as error:
         log.warning("intent check failed, treating the push as new: %s", error)
         return Intent.NEW

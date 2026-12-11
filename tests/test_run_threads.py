@@ -141,6 +141,23 @@ def test_a_deleted_file_resolves_without_asking_the_model():
     assert gh.replies[0][1] == "Fixed as of ddddddd: the file was removed"
 
 
+def test_a_missing_file_github_cannot_compare_is_not_called_fixed():
+    gh = first_push()
+    model = recheck_model()
+    gh.texts.pop("app/db.py")
+    push(gh, head=NEW_HEAD, diff=None, model=model)
+    assert rechecks(model) == 0 and gh.resolve_log == [] and gh.created[1]["event"] == "COMMENT"
+
+
+def test_a_thumbs_down_dismissal_still_unblocks_an_open_thread():
+    gh = first_push(permissions={"maint": "write"})
+    gh.reactions[gh.comment_log[0]["id"]] = [{"content": "-1", "user": {"login": "maint"}}]
+    model = recheck_model("unsure")
+    result = push(gh, head=NEW_HEAD, diff=TOUCHES_OTHER, model=model)
+    assert gh.created[1]["event"] == "APPROVE" and rechecks(model) == 0 and gh.resolve_log == []
+    assert "still open" not in gh.created[1]["body"] and result.record.threads_still_open == 0
+
+
 def test_a_file_renamed_away_is_not_called_fixed():
     gh = first_push()
     model = recheck_model()

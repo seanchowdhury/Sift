@@ -217,9 +217,9 @@ def _read_threads(gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Mappin
 
 def _threads_to_recheck(gh: GitHubApi, head_sha: str,
                         threads: Sequence[EarlierThread]) -> list[tuple[EarlierThread, bool]]:
-    """Threads whose file changed since the commit they were made on, each with whether the file was renamed away.
+    """Threads whose file changed since the commit they were made on, each with whether the file may have been renamed.
 
-    A commit GitHub can no longer compare (after a force-push) counts as changed.
+    A commit GitHub can no longer compare (after a force-push) counts as changed and possibly renamed.
     """
     changes: dict[str, tuple[tuple[str, str], ...] | None] = {}
 
@@ -239,7 +239,7 @@ def _threads_to_recheck(gh: GitHubApi, head_sha: str,
             continue
         files = changed_files(thread.commit)
         if files is None:
-            due.append((thread, False))
+            due.append((thread, True))  # no diff to rule out a rename, so a missing file is not proof of a fix
         elif any(thread.path in pair for pair in files):
             due.append((thread, any(old == thread.path and new != thread.path for old, new in files)))
     return due
@@ -395,6 +395,7 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
     coverage = replace(coverage, threads_unreadable=earlier is None)
     earlier = earlier or []
     dismissed |= {t.fingerprint for t in earlier if t.state == "resolved_by_person"}
+    earlier = [t for t in earlier if t.fingerprint not in dismissed]
     result = triage(verified, cfg.review, previous, dismissed)
 
     refound = {f.fingerprint for f in result.carried}

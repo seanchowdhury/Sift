@@ -53,16 +53,18 @@ class PolicyResult:
 
 def evaluate_policy(pr: PullRequestFacts, files: Sequence[str], triage: Triage, policy: ApprovalPolicy,
                     bot_login: str, coverage: Coverage,
-                    still_open: Mapping[str, Severity] | None = None) -> PolicyResult:
-    """`still_open` maps the fingerprint of each earlier finding that is still open to its severity.
+                    still_open: Mapping[str, Severity] | None = None, *, rules_block: bool = False) -> PolicyResult:
+    """`still_open` maps the fingerprint of each earlier finding that is still open and can block to its severity.
 
     Findings the finder raised again this run join it, with their fresh severity. Each fingerprint counts once.
+    Findings that cite a REVIEW.md rule count only when `rules_block` is on.
     """
     reasons: list[str] = []
 
-    earlier = {**(still_open or {}), **{f.fingerprint: f.severity for f in triage.carried}}
+    earlier = {**(still_open or {}), **{f.fingerprint: f.severity for f in triage.carried if f.blocks(rules_block)}}
     earlier_blocking = sum(severity >= policy.max_severity for severity in earlier.values())
-    new_blocking = sum(f.severity >= policy.max_severity for f in triage.inline + triage.summary)
+    new_blocking = sum(f.blocks(rules_block) and f.severity >= policy.max_severity
+                       for f in triage.inline + triage.summary)
     if new_blocking + earlier_blocking:
         note = f" ({earlier_blocking} still open from an earlier review)" if earlier_blocking else ""
         reasons.append(f"{new_blocking + earlier_blocking} finding(s) at {policy.max_severity.label} or above{note}")

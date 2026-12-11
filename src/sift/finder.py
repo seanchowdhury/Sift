@@ -64,13 +64,25 @@ def lens_groups(level: str, lenses: tuple[str, ...]) -> list[tuple[str, ...]]:
     return [g for g in groups if g]
 
 
+RULES_INSTRUCTIONS = (
+    "Check the changed code only against the team's rules in REVIEW.md below. Report a finding only where code "
+    "this PR adds or changes breaks a specific rule. Start each issue's content with the rule's name exactly as "
+    "REVIEW.md writes it, then say what breaks it. Rules may cover design, structure or style; report those too. "
+    "Do not report bugs or anything no rule asks for. An empty list is a good answer."
+)
+
+
 def plan_passes(config: SiftConfig) -> list[FinderPass]:
+    """The lens passes, plus one pass that checks REVIEW.md's rules when the base branch has one."""
+    guidance = "Repository review guidance (from REVIEW.md on the base branch):\n" + config.guidance
     passes = []
     for group in lens_groups(config.review.level, config.review.lenses):
         parts = [NOISE_RULES, *(LENS_INSTRUCTIONS[lens] for lens in group)]
         if config.guidance:
-            parts.append("Repository review guidance (from REVIEW.md on the base branch):\n" + config.guidance)
+            parts.append(guidance)
         passes.append(FinderPass(lenses=group, instructions="\n\n".join(parts)))
+    if config.guidance:
+        passes.append(FinderPass(lenses=("rules",), instructions=RULES_INSTRUCTIONS + "\n\n" + guidance))
     return passes
 
 

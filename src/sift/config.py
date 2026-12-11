@@ -7,6 +7,7 @@ setting is loud.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -53,6 +54,9 @@ LENSES = ("logic", "security", "concurrency", "api_contract")
 DEFAULT_REUSE = "diff <= same_intent AND review = pass"
 
 
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
 class ConfigError(ValueError):
     pass
 
@@ -71,6 +75,8 @@ class ReviewConfig:
     min_severity: Severity = Severity.MINOR
     lenses: tuple[str, ...] = LENSES
     enable: frozenset[Category] = frozenset()
+    max_rule_findings: int = 3
+    rules_block: bool = False
 
     @property
     def disabled(self) -> frozenset[Category]:
@@ -181,7 +187,8 @@ def _parse_roles(raw: Mapping[str, Any]) -> Roles:
 
 
 def _parse_review(raw: Mapping[str, Any]) -> ReviewConfig:
-    s = _section(raw, "review", {"level", "max_inline_findings", "min_severity", "lenses", "enable"})
+    s = _section(raw, "review", {"level", "max_inline_findings", "min_severity", "lenses", "enable",
+                                     "max_rule_findings", "rules_block"})
     level = s.get("level", "standard")
     if level not in LEVELS:
         raise ConfigError(f"`review.level` must be one of: {', '.join(LEVELS)}")
@@ -200,6 +207,8 @@ def _parse_review(raw: Mapping[str, Any]) -> ReviewConfig:
         min_severity=_severity(s.get("min_severity", "minor"), "review.min_severity"),
         lenses=lenses,
         enable=frozenset(enable),
+        max_rule_findings=_int(s.get("max_rule_findings", 3), "review.max_rule_findings"),
+        rules_block=_bool(s.get("rules_block", False), "review.rules_block"),
     )
 
 
@@ -249,7 +258,10 @@ def _parse_check(raw: Mapping[str, Any]) -> CheckConfig:
 
 
 def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
-    """Parse `.sift.yml` text. Missing or empty text gives the defaults."""
+    """Parse `.sift.yml` text. Missing or empty text gives the defaults.
+
+    `guidance` is REVIEW.md. Its HTML comments are notes for people and never reach a model.
+    """
     try:
         raw = yaml.safe_load(text) if text else None
     except yaml.YAMLError as error:
@@ -269,5 +281,5 @@ def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
         approval=_parse_approval(raw),
         budget=_parse_budget(raw),
         check=_parse_check(raw),
-        guidance=(guidance or "").strip(),
+        guidance=_HTML_COMMENT.sub("", guidance or "").strip(),
     )

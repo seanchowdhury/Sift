@@ -25,6 +25,10 @@ review:
   lenses: [logic, security, concurrency, api_contract]
   # Categories that are off by default (style, naming, docs, tests, speculative) can be turned on here.
   enable: []
+  # Findings that cite a rule in REVIEW.md (on the base branch) get their own inline cap, after real bugs.
+  max_rule_findings: 3
+  # Whether rule findings count against approval and check.fail_on. Off: they are advice, never a gate.
+  rules_block: false
 
 scope:
   # Extra ignore patterns, gitignore style. Lockfiles, build output and generated code are always ignored.

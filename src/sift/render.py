@@ -23,6 +23,7 @@ from sift.triage import fingerprint_marker
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _MENTION = re.compile(r"@(?=[\w-])")
+RULE_LABEL = "Rule:"
 
 
 def patch_lines(patch: str | None) -> frozenset[int]:
@@ -77,9 +78,17 @@ def _badge(severity: Severity) -> str:
     return severity.label.capitalize()
 
 
+def _title(finding: Finding) -> str:
+    """`Rule: <name> · <title>` for a finding that cites a REVIEW.md rule, the title alone otherwise."""
+    title = clean(finding.candidate.title)
+    if finding.rule:
+        return f"{RULE_LABEL} {clean(finding.rule)} · {title}"
+    return title.replace(RULE_LABEL, "Rule\\:", 1) if title.startswith(RULE_LABEL) else title
+
+
 def finding_text(finding: Finding, *, dismissible: bool) -> str:
     candidate = finding.candidate
-    parts = [f"**{_badge(finding.severity)}** · {clean(candidate.title)}", clean(candidate.body)]
+    parts = [f"**{_badge(finding.severity)}** · {_title(finding)}", clean(candidate.body)]
     if candidate.suggestion:
         fence = _fence(candidate.suggestion)
         parts.append(f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
@@ -128,7 +137,7 @@ def _marker_for(action: Action, approval_sha: str | None) -> str:
 
 
 def one_line(finding: Finding) -> str:
-    return f"- **{_badge(finding.severity)}** `{finding.span}` · {clean(finding.candidate.title)}"
+    return f"- **{_badge(finding.severity)}** `{finding.span}` · {_title(finding)}"
 
 
 def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,
@@ -213,9 +222,10 @@ class CheckOutput:
     summary: str
 
 
-def check_output(triage: Triage, fail_on: Severity | None, coverage: Coverage) -> CheckOutput:
+def check_output(triage: Triage, fail_on: Severity | None, coverage: Coverage, *,
+                 rules_block: bool = False) -> CheckOutput:
     survivors = triage.survivors
-    if fail_on is not None and any(f.severity >= fail_on for f in survivors):
+    if fail_on is not None and any(f.blocks(rules_block) and f.severity >= fail_on for f in survivors):
         conclusion: CheckConclusion = "failure"
     elif survivors or not coverage.complete:
         conclusion = "neutral"

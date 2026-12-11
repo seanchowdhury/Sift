@@ -8,7 +8,7 @@ Sift is a low-noise pull request reviewer. It wraps the PR-Agent CLI and adds th
 event (pull_request | issue_comment "/sift review")
   -> load      .sift.yml + REVIEW.md from the BASE branch, approval mode from SIFT_APPROVALS
   -> scope     skip drafts, bots, forks, ignored and generated files
-  -> find      PR-Agent `review` per lens group, publishing off, --json-output
+  -> find      PR-Agent `review` per lens group, plus a `rules` pass when REVIEW.md exists; publishing off
   -> verify    one verifier call per candidate; evidence quote must exist in the file
   -> triage    merge duplicates, drop repeats of earlier Sift comments and 👎 ones, rank, cap
   -> threads   recheck Sift's earlier inline threads; resolve the fixed ones, reopen the ones that came back
@@ -34,7 +34,7 @@ Settings Sift forces on every run:
 | `CONFIG__FALLBACK_MODELS` | `[]` | a silent model swap would void the benchmark |
 | `PR_REVIEWER__PERSISTENT_FINDING_STATE` | `false` | Sift is stateless |
 | `PR_REVIEWER__MIN_FINDING_CONFIDENCE` | `1` | makes the model rate each finding |
-| `PR_REVIEWER__EXTRA_INSTRUCTIONS` | lens text + noise rules + REVIEW.md | narrows each pass |
+| `PR_REVIEWER__EXTRA_INSTRUCTIONS` | lens text + noise rules + REVIEW.md, or the rules-pass text + REVIEW.md | narrows each pass |
 
 ## Domain types (`domain.py`)
 
@@ -43,7 +43,7 @@ Each stage produces a new type instead of filling optional fields on one shared 
 ```python
 class Severity(IntEnum): NIT=1; MINOR=2; MAJOR=3; BLOCKER=4
 class Category(StrEnum): LOGIC, SECURITY, CONCURRENCY, API_CONTRACT, PERFORMANCE, DATA_LOSS,
-                         ERROR_HANDLING, STYLE, NAMING, DOCS, TESTS, SPECULATIVE
+                         ERROR_HANDLING, STYLE, NAMING, DOCS, TESTS, SPECULATIVE, RULE
 DEFAULT_OFF: frozenset[Category] = {STYLE, NAMING, DOCS, TESTS, SPECULATIVE}
 
 @dataclass(frozen=True)
@@ -59,6 +59,7 @@ class Confirmed:
     severity: Severity; category: Category; confidence: float  # 0..1
     evidence: str                                      # a line proven to exist in the file
     reason: str
+    rule: str | None = None                            # the REVIEW.md rule it cites, checked against the file
 
 @dataclass(frozen=True)
 class Rejected:

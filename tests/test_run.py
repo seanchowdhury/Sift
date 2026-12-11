@@ -80,12 +80,12 @@ def test_a_repeat_on_the_next_push_is_skipped_but_still_counted_for_the_check():
     assert gh.checks[1]["conclusion"] == "failure"
 
 
-def test_a_thumbs_down_dismisses_the_finding_for_good():
-    gh = world()
+def test_a_thumbs_down_from_a_writer_dismisses_the_finding_for_good():
+    gh = world(permissions={"maint": "write"})
     go(gh, [issue(5, "blocker")])
     comment_id = gh.comment_log[0]["id"]
     assert FINGERPRINT_MARKER.search(gh.comment_log[0]["body"])
-    gh.reactions[comment_id] = [{"content": "-1", "user": {"login": "alice"}}]
+    gh.reactions[comment_id] = [{"content": "-1", "user": {"login": "maint"}}]
 
     go(gh, [issue(5, "blocker")])
     second = gh.created[1]
@@ -93,11 +93,16 @@ def test_a_thumbs_down_dismisses_the_finding_for_good():
     assert gh.checks[1]["conclusion"] == "success"
 
 
-def test_thumbs_down_from_the_bot_itself_or_other_reactions_do_not_dismiss():
-    gh = world()
+def test_thumbs_down_from_the_author_a_reader_or_the_bot_does_not_dismiss():
+    gh = world(permissions={"maint": "write", "reader": "read"})
     go(gh, [issue(5)])
-    gh.reactions[gh.comment_log[0]["id"]] = [{"content": "-1", "user": {"login": BOT}},
-                                             {"content": "+1", "user": {"login": "alice"}}]
+    gh.reactions[gh.comment_log[0]["id"]] = [
+        {"content": "-1", "user": {"login": BOT}},
+        {"content": "-1", "user": {"login": "alice"}},
+        {"content": "-1", "user": {"login": "reader"}},
+        {"content": "-1", "user": {"login": "stranger"}},
+        {"content": "+1", "user": {"login": "maint"}},
+    ]
     go(gh, [issue(5)])
     assert "1 earlier finding(s) still present" in gh.created[1]["body"]
 

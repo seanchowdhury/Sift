@@ -97,11 +97,25 @@ def _is_bot(item: Mapping, bot_login: str) -> bool:
     return (item.get("user") or {}).get("login", "").lower() == bot_login.lower()
 
 
-def _earlier_fingerprints(gh: GitHubApi, reviews: Sequence[Mapping], comments: Sequence[Mapping],
-                          bot_login: str) -> tuple[set[str], set[str]]:
-    """Fingerprints of Sift's earlier findings on this PR, and those a person gave a thumbs-down."""
+def _earlier_fingerprints(gh: GitHubApi, pr: PullRequestFacts, reviews: Sequence[Mapping],
+                          comments: Sequence[Mapping], bot_login: str) -> tuple[set[str], set[str]]:
+    """Fingerprints of Sift's earlier findings on this PR, and those a thumbs-down dismissed.
+
+    Only a user with write access who is not the PR author can dismiss, so an author cannot
+    silence a finding that blocks their own approval.
+    """
     previous: set[str] = set()
     dismissed: set[str] = set()
+    can_dismiss: dict[str, bool] = {}
+
+    def may_dismiss(reaction: Mapping) -> bool:
+        login = (reaction.get("user") or {}).get("login", "")
+        if reaction.get("content") != "-1" or login.lower() in (pr.author.lower(), bot_login.lower()):
+            return False
+        if login not in can_dismiss:
+            can_dismiss[login] = gh.permission(login) in WRITE_ROLES
+        return can_dismiss[login]
+
     for review in filter(lambda r: _is_bot(r, bot_login), reviews):
         previous.update(FINGERPRINT_MARKER.findall(review.get("body") or ""))
     for comment in filter(lambda c: _is_bot(c, bot_login), comments):
@@ -109,7 +123,7 @@ def _earlier_fingerprints(gh: GitHubApi, reviews: Sequence[Mapping], comments: S
         if not found:
             continue
         previous.update(found)
-        if any(r.get("content") == "-1" and not _is_bot(r, bot_login) for r in gh.comment_reactions(comment["id"])):
+        if any(may_dismiss(r) for r in gh.comment_reactions(comment["id"])):
             dismissed.update(found)
     return previous, dismissed
 
@@ -193,7 +207,7 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
     coverage = _coverage(finder_result, verified, reviewable)
 
     reviews, comments = gh.reviews(pr.number), gh.review_comments(pr.number)
-    previous, dismissed = _earlier_fingerprints(gh, reviews, comments, settings.bot_login)
+    previous, dismissed = _earlier_fingerprints(gh, pr, reviews, comments, settings.bot_login)
     result = triage(verified, cfg.review, previous, dismissed)
 
     changed_paths = [p for f in files for p in (f.path, f.previous_path) if p]

@@ -6,7 +6,7 @@ Most AI reviewers post too much. Sift posts less, and posts only what survived a
 
 - It wraps the [PR-Agent](https://github.com/qodo-ai/pr-agent) CLI to find candidate issues.
 - A second model checks each candidate against the real code. The model must quote a line as proof, and Sift checks that the line exists.
-- It merges duplicates, skips findings it already posted, and honors a 👎 as a dismissal.
+- It merges duplicates, skips findings it already posted, and honors a 👎 from a maintainer as a dismissal.
 - It caps inline comments (5 by default). The rest go into a collapsed list.
 - It posts one review per run and a `sift` check run.
 - It can approve a PR. That is off until an admin turns it on.
@@ -120,7 +120,7 @@ Sift refuses to approve when any of these hold:
 - The PR was opened by Sift's own identity.
 - The review was incomplete: a finder pass failed, files went unreviewed, the budget ran out, or a finding could not be verified.
 
-A finding you dismissed with 👎 does not count.
+A finding dismissed with 👎 does not count. Only users with write access count, and the PR author cannot dismiss a finding on their own PR.
 
 ### The re-approval rule
 
@@ -156,5 +156,5 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 - There is no monthly cost cap. The per-review cap works. A cap across runs needs state.
 - The default model pairing is a starting point. A 30 to 50 PR benchmark has not been run.
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.
-- 👎 dismisses inline comments only. Findings on lines outside the diff go into the review body and cannot be dismissed.
+- 👎 dismisses inline comments only, and only from users with write access who are not the PR author. Findings on lines outside the diff go into the review body and cannot be dismissed.
 - The budget counts only calls that LiteLLM can price.

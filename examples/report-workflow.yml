@@ -1,0 +1,36 @@
+# Save as .github/workflows/sift-report.yml
+# A weekly usage report: how many PRs Sift reviewed, what it cost, and what it decided.
+# It reads the run records that the Sift action uploads as `sift-run-*` artifacts.
+name: Sift report
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: How many days back to report on.
+        default: '7'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      # Sift is not published to PyPI yet, so install it from its own repository.
+      - uses: actions/checkout@v4
+        with:
+          repository: OWNER/sift # replace OWNER with the account that hosts Sift
+          ref: v1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install .
+      - name: Write the report to the job summary
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DAYS: ${{ inputs.days || '7' }}
+        run: sift report --repo "$GITHUB_REPOSITORY" --days "$DAYS" >> "$GITHUB_STEP_SUMMARY"

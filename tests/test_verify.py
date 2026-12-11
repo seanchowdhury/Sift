@@ -113,7 +113,7 @@ async def test_at_most_four_verifier_calls_run_at_once():
     running = peak = 0
 
     class Slow(FakeModel):
-        async def complete_json(self, model, system, user):
+        async def complete_json(self, role, model, system, user):
             nonlocal running, peak
             running += 1
             peak = max(peak, running)
@@ -123,3 +123,10 @@ async def test_at_most_four_verifier_calls_run_at_once():
 
     await run_verify([make_candidate(start=5, title=str(i)) for i in range(10)], Slow(lambda *_: GOOD))
     assert peak == 4
+
+
+@sync
+async def test_verifier_calls_name_the_verifier_role():
+    model = fixed(GOOD)
+    await run_verify([make_candidate(start=5)], model)
+    assert model.roles == ["verifier"]

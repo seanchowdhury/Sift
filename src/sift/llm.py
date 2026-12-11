@@ -9,8 +9,11 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import Protocol
+
+from sift.usage import Role, RoleUsage
 
 log = logging.getLogger("sift")
 
@@ -21,8 +24,18 @@ class BudgetExceeded(RuntimeError):
 
 @dataclass
 class Budget:
+    """The spend limit and the per-role ledger of one review, so the limit and the run record read the same numbers."""
+
     limit_usd: float
-    spent_usd: float = 0.0
+    _ledger: dict[Role, RoleUsage] = field(default_factory=dict, init=False, repr=False)
+
+    @property
+    def spent_usd(self) -> float:
+        return sum(usage.usd for usage in self._ledger.values())
+
+    @property
+    def usage(self) -> Mapping[Role, RoleUsage]:
+        return dict(self._ledger)
 
     @property
     def exhausted(self) -> bool:
@@ -32,12 +45,16 @@ class Budget:
         if self.exhausted:
             raise BudgetExceeded(f"the review budget of ${self.limit_usd:.2f} is used up")
 
-    def charge(self, usd: float) -> None:
-        self.spent_usd += usd
+    def charge(self, role: Role, model: str, *, usd: float, prompt_tokens: int = 0, completion_tokens: int = 0,
+               calls: int = 1) -> None:
+        earlier = self._ledger.get(role) or RoleUsage(model, 0, 0, 0, 0.0)
+        self._ledger[role] = replace(
+            earlier, model=model, calls=earlier.calls + calls, prompt_tokens=earlier.prompt_tokens + prompt_tokens,
+            completion_tokens=earlier.completion_tokens + completion_tokens, usd=earlier.usd + usd)
 
 
 class ModelClient(Protocol):
-    async def complete_json(self, model: str, system: str, user: str) -> dict: ...
+    async def complete_json(self, role: Role, model: str, system: str, user: str) -> dict: ...
 
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
@@ -79,7 +96,7 @@ class LiteLLMClient:
         self.timeout = timeout
         self.max_tokens = max_tokens
 
-    async def complete_json(self, model: str, system: str, user: str) -> dict:
+    async def complete_json(self, role: Role, model: str, system: str, user: str) -> dict:
         import litellm
 
         self.budget.check()
@@ -92,7 +109,11 @@ class LiteLLMClient:
             timeout=self.timeout,
         )
         try:
-            self.budget.charge(float(litellm.completion_cost(completion_response=response) or 0.0))
+            usd = float(litellm.completion_cost(completion_response=response) or 0.0)
         except Exception:
             log.warning("no price known for %s; this call is not counted against the budget", model)
+            usd = 0.0
+        tokens = getattr(response, "usage", None)
+        self.budget.charge(role, model, usd=usd, prompt_tokens=int(getattr(tokens, "prompt_tokens", 0) or 0),
+                           completion_tokens=int(getattr(tokens, "completion_tokens", 0) or 0))
         return extract_json(response.choices[0].message.content or "")

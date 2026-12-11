@@ -30,6 +30,10 @@ inputs:
     description: Python version to run Sift with.
     required: false
     default: '3.12'
+  record-retention-days:
+    description: How many days GitHub keeps the usage record Sift uploads for each run.
+    required: false
+    default: '90'
 
 runs:
   using: composite
@@ -70,4 +74,24 @@ runs:
         SIFT_APPROVALS: ${{ inputs.approvals }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        SIFT_RECORD_PATH: ${{ runner.temp }}/sift-run.json
       run: sift
+
+    - name: Look for the run record
+      id: record
+      if: always()
+      shell: bash
+      env:
+        SIFT_RECORD_PATH: ${{ runner.temp }}/sift-run.json
+      run: |
+        if [ -f "$SIFT_RECORD_PATH" ]; then
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Upload the run record
+      if: always() && steps.record.outputs.exists == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: sift-run-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/sift-run.json
+        retention-days: ${{ inputs.record-retention-days }}

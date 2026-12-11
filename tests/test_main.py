@@ -1,11 +1,13 @@
 import json
 
 import pytest
+from conftest import make_record
 
 from sift.__main__ import Ignored, format_dry_run, main, parse_event
 from sift.approval import WouldNotApprove
 from sift.render import CheckOutput, InlineComment, RenderedReview
 from sift.run import RunResult, Trigger
+from sift.usage import RunRecord
 
 
 @pytest.mark.parametrize("action", ["opened", "synchronize", "ready_for_review", "reopened"])
@@ -43,6 +45,7 @@ def test_unhandled_event_names_are_ignored():
 
 def test_dry_run_output_shows_the_review_inline_comments_decision_and_check():
     result = RunResult(
+        make_record(),
         review=RenderedReview("the body", (InlineComment("a.py", 12, 10, "inline text"),)),
         event="COMMENT", action=WouldNotApprove(("too big",)), check=CheckOutput("failure", "1 finding(s)", "details"))
     text = format_dry_run(result)
@@ -52,7 +55,7 @@ def test_dry_run_output_shows_the_review_inline_comments_decision_and_check():
 
 
 def test_dry_run_output_for_a_skipped_pr_says_why():
-    assert "Skipped: draft PR" in format_dry_run(RunResult(skipped="draft PR"))
+    assert "Skipped: draft PR" in format_dry_run(RunResult(make_record(), skipped="draft PR"))
 
 
 def test_missing_token_or_bad_url_exit_with_a_usage_error(capsys):
@@ -69,3 +72,80 @@ def test_an_ignored_actions_event_exits_zero_without_touching_github(tmp_path, c
            "GITHUB_REPOSITORY": "o/r"}
     assert main([], env=env) == 0
     assert "ignoring event" in capsys.readouterr().out
+
+
+def actions_env(tmp_path, **extra):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"action": "opened", "pull_request": {"number": 7}}))
+    return {"GITHUB_TOKEN": "t", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
+            "GITHUB_REPOSITORY": "acme/widgets", **extra}
+
+
+def stub_run(monkeypatch, outcome):
+    async def fake_run(gh, trigger, settings, **kwargs):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr("sift.__main__.run", fake_run)
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: None)
+
+
+def test_a_run_writes_its_record_and_appends_the_summary(tmp_path, monkeypatch, capsys):
+    record = make_record(pr_number=7)
+    stub_run(monkeypatch, RunResult(record, review=RenderedReview("b", ()), event="COMMENT",
+                                    check=CheckOutput("success", "ok", "fine")))
+    summary = tmp_path / "summary.md"
+    summary.write_text("earlier step\n")
+    target = tmp_path / "out" / "record.json"
+
+    code = main([], env=actions_env(tmp_path, SIFT_RECORD_PATH=str(target), GITHUB_STEP_SUMMARY=str(summary)))
+
+    assert code == 0 and RunRecord.from_json(target.read_text()) == record
+    assert summary.read_text().startswith("earlier step\n### Sift run: acme/widgets#7")
+    assert str(target) in capsys.readouterr().out
+
+
+def test_the_record_goes_to_runner_temp_then_to_the_working_directory(tmp_path, monkeypatch):
+    stub_run(monkeypatch, RunResult(make_record(), skipped="draft PR"))
+    runner_temp = tmp_path / "runner"
+    runner_temp.mkdir()
+    main([], env=actions_env(tmp_path, RUNNER_TEMP=str(runner_temp)))
+    assert (runner_temp / "sift-run.json").exists()
+
+    monkeypatch.chdir(tmp_path)
+    main([], env=actions_env(tmp_path))
+    assert (tmp_path / "sift-run.json").exists()
+
+
+def test_a_dry_run_writes_the_record_and_says_where(tmp_path, monkeypatch, capsys):
+    stub_run(monkeypatch, RunResult(make_record(dry_run=True), skipped="draft PR"))
+    target = tmp_path / "dry.json"
+    assert main(["--pr-url", "https://github.com/acme/widgets/pull/7", "--dry-run"],
+                env={"GITHUB_TOKEN": "t", "SIFT_RECORD_PATH": str(target)}) == 0
+    out = capsys.readouterr().out
+    assert "Skipped: draft PR" in out and f"wrote the run record to {target}" in out
+    assert RunRecord.from_json(target.read_text()).dry_run
+
+
+def test_a_crash_writes_an_error_record_and_still_raises(tmp_path, monkeypatch):
+    stub_run(monkeypatch, ConnectionError("github is down"))
+    target = tmp_path / "record.json"
+    summary = tmp_path / "summary.md"
+    with pytest.raises(ConnectionError, match="github is down"):
+        main([], env=actions_env(tmp_path, SIFT_RECORD_PATH=str(target), GITHUB_STEP_SUMMARY=str(summary),
+                                 SIFT_APPROVALS="on"))
+    record = RunRecord.from_json(target.read_text())
+    assert (record.outcome, record.skip_reason, record.repository, record.pr_number) == (
+        "error", "ConnectionError", "acme/widgets", 7)
+    assert (record.trigger, record.approval_mode, record.total_usd) == ("pull_request", "on", 0)
+    assert "**error**" in summary.read_text()
+
+
+def test_an_ignored_event_leaves_no_record(tmp_path):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"action": "closed", "pull_request": {"number": 1}}))
+    target = tmp_path / "record.json"
+    env = {"GITHUB_TOKEN": "t", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
+           "GITHUB_REPOSITORY": "o/r", "SIFT_RECORD_PATH": str(target)}
+    assert main([], env=env) == 0 and not target.exists()

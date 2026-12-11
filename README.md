@@ -62,6 +62,14 @@ sift --pr-url https://github.com/OWNER/REPO/pull/123 --dry-run
 
 `--dry-run` prints the review, the inline comments, the approval decision and the check result. It posts nothing. It still calls the models, so it costs money.
 
+## Usage tracking
+
+Every run writes a small JSON record: the outcome, the finding counts, the approval decision, the check result, and the calls, tokens and cost for each role. The action uploads it as the artifact `sift-run-<PR>-<run id>-<attempt>` and keeps it for 90 days. Set `record-retention-days` to change that. The run's summary page shows the same numbers as a table.
+
+For a weekly total, copy [`examples/report-workflow.yml`](examples/report-workflow.yml) to `.github/workflows/sift-report.yml`. It runs `sift report --repo OWNER/REPO --days 7` and writes the report to the job summary. The report lists runs, PRs reviewed, findings posted, cost by role and model, approval actions, and one row per PR. You can run the same command by hand with a token that can read the repository's Actions. Add `--output report.md` to write a file.
+
+Records that cannot be read, or that come from another record version, are counted in the report and left out of the totals. Local runs, dry runs included, write the record to `SIFT_RECORD_PATH` (default `./sift-run.json`) and say where. A run that crashes leaves an `error` record with no cost figures.
+
 ## Config reference
 
 Every key is optional. Unknown keys are errors.

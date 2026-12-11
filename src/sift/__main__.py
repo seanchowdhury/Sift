@@ -17,10 +17,13 @@ from sift import __version__
 from sift.approval import Mode
 from sift.github import GitHub
 from sift.llm import LiteLLMClient
-from sift.run import RunResult, Settings, Trigger, run
+from sift.report import build_report
+from sift.run import RunResult, Settings, Trigger, run, trigger_kind, utc_now
+from sift.usage import RunRecord, error_record, render_summary
 
 PR_EVENT_ACTIONS = frozenset({"opened", "synchronize", "ready_for_review", "reopened"})
 COMMAND = re.compile(r"^\s*/sift review(\s|$)")
+REPOSITORY = re.compile(r"^[\w.-]+/[\w.-]+$")
 PR_URL = re.compile(r"^https?://[^/]+/(?P<repo>[^/]+/[^/]+)/pull/(?P<number>\d+)")
 DEFAULT_BOT_LOGIN = "github-actions[bot]"
 
@@ -59,23 +62,72 @@ def format_dry_run(result: RunResult) -> str:
     return "\n".join(lines) + "\n"
 
 
+def record_path(env: Mapping[str, str]) -> Path:
+    if env.get("SIFT_RECORD_PATH"):
+        return Path(env["SIFT_RECORD_PATH"])
+    return Path(env.get("RUNNER_TEMP") or ".") / "sift-run.json"
+
+
+def write_record(record: RunRecord, env: Mapping[str, str]) -> Path:
+    """Write the record file, and add its summary to the workflow run page when GitHub gives us one."""
+    path = record_path(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(record.to_json(), encoding="utf-8")
+    if summary := env.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(render_summary(record))
+    return path
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sift", description="Low-noise pull request review.")
     parser.add_argument("--pr-url", help="review this PR (local use); without it, read the GitHub Actions event")
     parser.add_argument("--dry-run", action="store_true", help="print the review and approval decision, post nothing")
     parser.add_argument("--version", action="version", version=f"sift {__version__}")
+    commands = parser.add_subparsers(dest="command", metavar="{report}")
+    report = commands.add_parser("report", help="add up the run records of the last few days",
+                                 description="Add up the run records Sift's action uploaded as artifacts.")
+    report.add_argument("--repo", required=True, type=repository_name, help="owner/name of the repository")
+    report.add_argument("--days", type=positive_int, default=7, help="how many days back to look (default 7)")
+    report.add_argument("--output", type=Path, help="write the report to this file instead of printing it")
     return parser
+
+
+def repository_name(value: str) -> str:
+    if not REPOSITORY.match(value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not owner/name")
+    return value
+
+
+def positive_int(value: str) -> int:
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number of days")
+    return int(value)
+
+
+def report_command(args: argparse.Namespace, token: str) -> int:
+    text = build_report(GitHub(token, args.repo), repository=args.repo, days=args.days, now=utc_now())
+    if args.output:
+        args.output.write_text(text, encoding="utf-8")
+        print(f"sift: wrote the report to {args.output}")
+    else:
+        print(text)
+    return 0
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     env = os.environ if env is None else env
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     token = env.get("GITHUB_TOKEN")
     if not token:
         print("sift: GITHUB_TOKEN is not set", file=sys.stderr)
         return 2
+
+    if args.command == "report":
+        return report_command(args, token)
 
     if args.pr_url:
         match = PR_URL.match(args.pr_url)
@@ -102,14 +154,25 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         github_token=token,
         dry_run=args.dry_run,
     )
-    result = asyncio.run(run(GitHub(token, repository), trigger, settings,
-                             model_factory=lambda budget: LiteLLMClient(budget)))
+    started_at = utc_now()
+    try:
+        result = asyncio.run(run(GitHub(token, repository), trigger, settings,
+                                 model_factory=lambda budget: LiteLLMClient(budget)))
+    except Exception as error:
+        write_record(error_record(
+            sift_version=__version__, repository=repository, pr_number=trigger.pr_number,
+            trigger=trigger_kind(trigger), started_at=started_at.isoformat(timespec="seconds"),
+            finished_at=utc_now().isoformat(timespec="seconds"), mode=settings.mode, dry_run=args.dry_run,
+            error=error), env)
+        raise
+    record_file = write_record(result.record, env)
     if args.dry_run:
         print(format_dry_run(result))
     elif result.skipped:
         print(f"sift: skipped: {result.skipped}")
     else:
         print(f"sift: posted a review ({result.event}); approval: {result.action}")
+    print(f"sift: wrote the run record to {record_file}")
     return 0
 
 

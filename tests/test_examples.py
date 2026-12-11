@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
 from sift.config import parse_config
@@ -34,7 +35,7 @@ def test_example_workflow_reads_approvals_from_the_variable_and_skips_forks():
 def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
     action = yaml.safe_load((ROOT / "action.yml").read_text())
     assert set(action["inputs"]) == {"anthropic-api-key", "gemini-api-key", "app-id", "app-private-key",
-                                     "github-token", "approvals", "python-version"}
+                                     "github-token", "approvals", "python-version", "record-retention-days"}
     assert action["inputs"]["github-token"]["default"] == "${{ github.token }}"
     assert action["inputs"]["approvals"]["default"] == ""
     steps = action["runs"]["steps"]
@@ -42,7 +43,33 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
     minting = [s for s in steps if s.get("uses") == "actions/create-github-app-token@v1"]
     assert len(minting) == 1 and minting[0]["if"] == "inputs.app-id != ''"
     assert any('pip install "${{ github.action_path }}"' in s.get("run", "") for s in steps)
-    final = steps[-1]
-    assert final["run"] == "sift"
+    (final,) = [s for s in steps if s.get("run") == "sift"]
     assert set(final["env"]) == {"GITHUB_TOKEN", "SIFT_BOT_LOGIN", "SIFT_APPROVALS", "ANTHROPIC_API_KEY",
-                                 "GEMINI_API_KEY"}
+                                 "GEMINI_API_KEY", "SIFT_RECORD_PATH"}
+
+
+def test_action_uploads_the_run_record_even_after_a_failure_but_only_when_it_exists():
+    action = yaml.safe_load((ROOT / "action.yml").read_text())
+    steps = action["runs"]["steps"]
+    assert action["inputs"]["record-retention-days"]["default"] == "90"
+    (run_step,) = [s for s in steps if s.get("run") == "sift"]
+    (look,) = [s for s in steps if s.get("id") == "record"]
+    (upload,) = [s for s in steps if s.get("uses") == "actions/upload-artifact@v4"]
+    assert steps.index(run_step) < steps.index(look) < steps.index(upload)
+    assert look["if"] == "always()"
+    assert upload["if"] == "always() && steps.record.outputs.exists == 'true'"
+    assert upload["with"]["name"] == ("sift-run-${{ github.event.pull_request.number || github.event.issue.number }}"
+                                      "-${{ github.run_id }}-${{ github.run_attempt }}")
+    assert upload["with"]["path"] == run_step["env"]["SIFT_RECORD_PATH"] == "${{ runner.temp }}/sift-run.json"
+    assert upload["with"]["retention-days"] == "${{ inputs.record-retention-days }}"
+
+
+@pytest.mark.parametrize("path", ["examples/report-workflow.yml", ".github/workflows/sift-report.yml"])
+def test_report_workflows_run_weekly_or_on_demand_with_read_only_permissions(path):
+    workflow = yaml.safe_load((ROOT / path).read_text())
+    triggers = workflow.get("on") or workflow[True]
+    assert triggers["schedule"] == [{"cron": "0 9 * * 1"}] and "workflow_dispatch" in triggers
+    assert workflow["permissions"] == {"actions": "read", "contents": "read"}
+    (report,) = [s for s in workflow["jobs"]["report"]["steps"] if "sift report" in s.get("run", "")]
+    assert report["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
+    assert report["run"].endswith('>> "$GITHUB_STEP_SUMMARY"')

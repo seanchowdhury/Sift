@@ -1,0 +1,233 @@
+"""What one Sift run did and what it cost, as a small versioned JSON record.
+
+The record is built by a pure function from the run's values. `RunRecord.from_json` is the only door
+back in: it checks the schema version and the shape of every field, so readers never see a half-valid record.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from typing import Any, Literal, get_args
+
+from sift.approval import Action, Approve, Dismiss, KeepApproval, Mode, Nothing, WouldApprove, WouldNotApprove
+from sift.domain import Coverage, Rejected, Triage, Verified
+from sift.render import CheckOutput
+
+SCHEMA_VERSION = 1
+
+Role = Literal["finder", "verifier", "summarizer"]
+TriggerKind = Literal["pull_request", "comment", "cli"]
+Outcome = Literal["reviewed", "skipped", "error"]
+
+ROLES: tuple[Role, ...] = get_args(Role)
+TRIGGER_KINDS: tuple[TriggerKind, ...] = get_args(TriggerKind)
+OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
+
+
+class RecordError(ValueError):
+    """A run record that cannot be read."""
+
+
+class UnsupportedVersion(RecordError):
+    pass
+
+
+@dataclass(frozen=True)
+class RoleUsage:
+    model: str
+    calls: int
+    prompt_tokens: int
+    completion_tokens: int
+    usd: float
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    schema_version: int
+    sift_version: str
+    repository: str
+    pr_number: int
+    head_sha: str
+    trigger: TriggerKind
+    started_at: str
+    finished_at: str
+    outcome: Outcome
+    skip_reason: str | None
+    files_reviewed: int
+    candidates: int
+    confirmed: int
+    posted_inline: int
+    in_summary: int
+    repeats: int
+    dismissed: int
+    rejected: Mapping[str, int]
+    incomplete: tuple[str, ...]
+    usage: Mapping[Role, RoleUsage]
+    total_usd: float
+    approval_mode: str
+    approval_action: str
+    approval_reason: str | None
+    check_conclusion: str | None
+    dry_run: bool
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), indent=2) + "\n"
+
+    @classmethod
+    def from_json(cls, text: str) -> RunRecord:
+        try:
+            data = json.loads(text)
+        except ValueError as error:
+            raise RecordError(f"the run record is not valid JSON: {error}") from error
+        if not isinstance(data, dict):
+            raise RecordError("the run record is not a JSON object")
+        version = data.get("schema_version")
+        if version != SCHEMA_VERSION or isinstance(version, bool):
+            raise UnsupportedVersion(
+                f"unsupported run record schema_version {version!r}; this Sift reads version {SCHEMA_VERSION}")
+        return _parse(data)
+
+
+_STRINGS = ("sift_version", "repository", "head_sha", "started_at", "finished_at", "approval_mode",
+            "approval_action")
+_OPTIONAL_STRINGS = ("skip_reason", "approval_reason", "check_conclusion")
+_INTEGERS = ("pr_number", "files_reviewed", "candidates", "confirmed", "posted_inline", "in_summary", "repeats",
+             "dismissed")
+
+
+def _field(data: Mapping[str, Any], name: str, kinds: type | tuple[type, ...]) -> Any:
+    if name not in data:
+        raise RecordError(f"the run record has no `{name}`")
+    value = data[name]
+    allowed = kinds if isinstance(kinds, tuple) else (kinds,)
+    if not isinstance(value, allowed) or (isinstance(value, bool) and bool not in allowed):
+        raise RecordError(f"`{name}` in the run record has the wrong type")
+    return value
+
+
+def _choice(data: Mapping[str, Any], name: str, options: Collection[str]) -> Any:
+    value = _field(data, name, str)
+    if value not in options:
+        raise RecordError(f"`{name}` in the run record is {value!r}, not one of {', '.join(options)}")
+    return value
+
+
+def _role_usage(role: str, raw: Any) -> RoleUsage:
+    if not isinstance(raw, dict):
+        raise RecordError(f"`usage.{role}` in the run record is not an object")
+    return RoleUsage(
+        model=_field(raw, "model", str), calls=_field(raw, "calls", int),
+        prompt_tokens=_field(raw, "prompt_tokens", int), completion_tokens=_field(raw, "completion_tokens", int),
+        usd=float(_field(raw, "usd", (int, float))))
+
+
+def _parse(data: Mapping[str, Any]) -> RunRecord:
+    rejected = _field(data, "rejected", dict)
+    if not all(isinstance(k, str) and type(v) is int for k, v in rejected.items()):
+        raise RecordError("`rejected` in the run record must map names to counts")
+    incomplete = _field(data, "incomplete", list)
+    if not all(isinstance(p, str) for p in incomplete):
+        raise RecordError("`incomplete` in the run record must list strings")
+    usage = _field(data, "usage", dict)
+    unknown = set(usage) - set(ROLES)
+    if unknown:
+        raise RecordError(f"`usage` in the run record has unknown roles: {', '.join(sorted(unknown))}")
+    return RunRecord(
+        schema_version=SCHEMA_VERSION,
+        **{name: _field(data, name, str) for name in _STRINGS},
+        **{name: _field(data, name, (str, type(None))) for name in _OPTIONAL_STRINGS},
+        **{name: _field(data, name, int) for name in _INTEGERS},
+        trigger=_choice(data, "trigger", TRIGGER_KINDS),
+        outcome=_choice(data, "outcome", OUTCOMES),
+        rejected=dict(rejected),
+        incomplete=tuple(incomplete),
+        usage={role: _role_usage(role, raw) for role, raw in usage.items()},
+        total_usd=float(_field(data, "total_usd", (int, float))),
+        dry_run=_field(data, "dry_run", bool),
+    )
+
+
+_ACTIONS: Mapping[type, str] = {
+    Approve: "approve", KeepApproval: "keep", Dismiss: "dismiss", WouldApprove: "would_approve",
+    WouldNotApprove: "would_not_approve", Nothing: "none",
+}
+
+
+def _action_reason(action: Action) -> str | None:
+    if isinstance(action, WouldNotApprove):
+        return "; ".join(action.reasons)
+    return getattr(action, "reason", None)
+
+
+NO_COVERAGE = Coverage()
+NO_ACTION = Nothing()
+
+
+def build_record(
+    *, sift_version: str, repository: str, pr_number: int, head_sha: str, trigger: TriggerKind,
+    started_at: str, finished_at: str, mode: Mode, dry_run: bool, usage: Mapping[Role, RoleUsage],
+    skipped: str | None = None, error: str | None = None, files_reviewed: int = 0, candidates: int = 0,
+    verified: Sequence[Verified] = (), triage: Triage | None = None, coverage: Coverage = NO_COVERAGE,
+    action: Action = NO_ACTION, check: CheckOutput | None = None,
+) -> RunRecord:
+    rejections = Counter(v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
+    inline = len(triage.inline) if triage else 0
+    return RunRecord(
+        schema_version=SCHEMA_VERSION, sift_version=sift_version, repository=repository, pr_number=pr_number,
+        head_sha=head_sha, trigger=trigger, started_at=started_at, finished_at=finished_at,
+        outcome="error" if error else "skipped" if skipped else "reviewed", skip_reason=error or skipped,
+        files_reviewed=files_reviewed,
+        candidates=candidates, confirmed=len(verified) - sum(rejections.values()),
+        posted_inline=0 if dry_run else inline, in_summary=len(triage.summary) if triage else 0,
+        repeats=triage.repeats if triage else 0, dismissed=triage.dismissed if triage else 0,
+        rejected=dict(rejections), incomplete=coverage.problems, usage=dict(usage),
+        total_usd=round(sum(u.usd for u in usage.values()), 6), approval_mode=mode.value,
+        approval_action=_ACTIONS[type(action)], approval_reason=_action_reason(action),
+        check_conclusion=check.conclusion if check else None, dry_run=dry_run,
+    )
+
+
+def error_record(*, sift_version: str, repository: str, pr_number: int, trigger: TriggerKind, started_at: str,
+                 finished_at: str, mode: Mode, dry_run: bool, error: BaseException) -> RunRecord:
+    """The record of a run that crashed. Only the exception's type is kept; the job log has the rest."""
+    return build_record(
+        sift_version=sift_version, repository=repository, pr_number=pr_number, head_sha="", trigger=trigger,
+        started_at=started_at, finished_at=finished_at, mode=mode, dry_run=dry_run, usage={},
+        error=type(error).__name__)
+
+
+def _tokens(n: int) -> str:
+    return f"{n:,}"
+
+
+def render_summary(record: RunRecord) -> str:
+    """The markdown shown on the workflow run's summary page."""
+    lines = [f"### Sift run: {record.repository}#{record.pr_number}", "",
+             f"Outcome: **{record.outcome}**" + (f" ({record.skip_reason})" if record.skip_reason else "")
+             + (" (dry run)" if record.dry_run else ""), ""]
+    if record.outcome == "reviewed":
+        lines += [
+            "| Findings | |", "|---|---|",
+            f"| Candidates from the finder | {record.candidates} |",
+            f"| Confirmed by the verifier | {record.confirmed} |",
+            f"| Posted inline | {record.posted_inline} |",
+            f"| Listed in the summary | {record.in_summary} |",
+            f"| Repeats and dismissed | {record.repeats} and {record.dismissed} |",
+            "",
+            f"Approval ({record.approval_mode}): {record.approval_action}"
+            + (f", {record.approval_reason}" if record.approval_reason else ""),
+            f"Check: {record.check_conclusion or 'none'}",
+        ]
+        if record.incomplete:
+            lines.append("Incomplete: " + "; ".join(record.incomplete))
+        lines.append("")
+    if record.usage:
+        lines += ["| Role | Model | Calls | Tokens in | Tokens out | Cost |", "|---|---|---:|---:|---:|---:|"]
+        lines += [f"| {role} | {u.model} | {u.calls} | {_tokens(u.prompt_tokens)} | {_tokens(u.completion_tokens)} "
+                  f"| ${u.usd:.4f} |" for role, u in record.usage.items()]
+        lines.append("")
+    lines.append(f"Total cost: ${record.total_usd:.4f}")
+    return "\n".join(lines) + "\n"

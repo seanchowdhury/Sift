@@ -133,8 +133,12 @@ def _one_line(finding: Finding) -> str:
 
 def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,
                   visible: Mapping[str, frozenset[int]], approval_sha: str | None = None,
-                  threads_resolved: int = 0, threads_still_open: int = 0) -> RenderedReview:
-    """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves."""
+                  threads_resolved: int = 0, threads_unresolved: int = 0, earlier_open: int = 0) -> RenderedReview:
+    """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
+
+    `threads_resolved` counts fixed threads Sift resolved, `threads_unresolved` fixed ones it could not resolve, and
+    `earlier_open` the earlier findings that still count, whether or not the finder raised them again.
+    """
     comments: list[InlineComment] = []
     outside: list[Finding] = []
     for finding in triage.inline:
@@ -149,7 +153,7 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
         headline = "Sift could not review this PR: no finder pass completed. Check the workflow logs."
     elif posted:
         headline = f"Sift reviewed {files_reviewed} file(s) and found {posted} issue(s) worth a comment."
-    elif triage.summary or triage.carried:
+    elif triage.summary or triage.carried or earlier_open:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing new worth a comment."
     elif not coverage.complete:
         headline = (f"Sift reviewed {files_reviewed} file(s) but could not finish, "
@@ -174,10 +178,11 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
     notes = []
     if threads_resolved:
         notes.append(f"{threads_resolved} earlier finding(s) fixed and resolved")
-    if threads_still_open:
-        notes.append(f"{threads_still_open} earlier finding(s) still open")
-    if triage.carried:
-        notes.append(f"{triage.repeats} earlier finding(s) still present")
+    if threads_unresolved:
+        notes.append(f"{threads_unresolved} earlier finding(s) fixed, but Sift could not resolve their threads "
+                     "(the token needs `contents: write`)")
+    if earlier_open:
+        notes.append(f"{earlier_open} earlier finding(s) still open")
     if triage.dismissed:
         notes.append(f"{triage.dismissed} dismissed")
     if triage.rejected:

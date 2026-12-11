@@ -26,7 +26,7 @@ Create an App with no webhook and these repository permissions:
 | --- | --- |
 | Pull requests | Read and write |
 | Checks | Read and write |
-| Contents | Read |
+| Contents | Read and write (resolving fixed threads needs write; with read, those threads stay open) |
 
 Install it on the repository. Save the App ID as the Actions variable `SIFT_APP_ID`. Generate a private key and save it as the Actions secret `SIFT_APP_PRIVATE_KEY`.
 

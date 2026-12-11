@@ -108,6 +108,11 @@ class Findings:
     plan: ThreadPlan = ThreadPlan()
     threads_resolved: int = 0
 
+    @property
+    def earlier_open(self) -> int:
+        """Earlier findings that still count: open threads plus findings raised again, each fingerprint once."""
+        return len({t.fingerprint for t in self.plan.still_open} | {f.fingerprint for f in self.triage.carried})
+
 
 @dataclass(frozen=True)
 class RunResult:
@@ -348,7 +353,7 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
             files_reviewed=findings.files_reviewed if findings else 0, candidates=candidates, verified=verified,
             triage=findings.triage if findings else None, coverage=findings.coverage if findings else Coverage(),
             action=action, check=check, threads_resolved=findings.threads_resolved if findings else 0,
-            threads_still_open=len(findings.plan.still_open) if findings else 0)
+            threads_still_open=findings.earlier_open if findings else 0)
         return RunResult(record, skipped, review, event, action, check, findings.plan if findings else ThreadPlan())
 
     if trigger.manual and trigger.actor is not None:
@@ -434,7 +439,8 @@ def _render(findings: Findings, action: Action, prior: PriorApproval | None,
     rendered = render_review(findings.triage, action, findings.coverage, files_reviewed=findings.files_reviewed,
                              visible=findings.visible, approval_sha=approval_sha,
                              threads_resolved=findings.threads_resolved,
-                             threads_still_open=len(findings.plan.still_open))
+                             threads_unresolved=findings.plan.fixed - findings.threads_resolved,
+                             earlier_open=findings.earlier_open)
     return rendered, event
 
 

@@ -185,7 +185,7 @@ Rules in `plan`:
 1. `resolved_by_person`: skipped.
 2. `resolved_by_sift`: if the finder found it again this run, Sift unresolves it, replies "This is back in `<sha7>`." and counts it as open. Otherwise it is left alone and does not count.
 3. `open` or `resolved_ignored`, found again this run: still open, no action, no model call.
-4. `open` or `resolved_ignored`, not found again: the recheck decides. `Fixed` resolves an `open` thread with the reply "Fixed in `<sha7>`: `<reason>`" (a `resolved_ignored` thread only stops counting). `StillPresent`, `Unclear` and no recheck leave it open, with no reply.
+4. `open` or `resolved_ignored`, not found again: the recheck decides. `Fixed` resolves an `open` thread with the reply "Fixed as of `<sha7>`: `<reason>`" (a `resolved_ignored` thread only stops counting). `StillPresent`, `Unclear` and no recheck leave it open, with no reply.
 
 Which threads get a recheck: those whose file appears in `compare(thread.commit, head)`. If the thread was made on the head commit, nothing changed and it is not rechecked. If GitHub cannot compare (the commit is gone after a force-push), it is rechecked. A file missing at the head counts as fixed without a model call, unless the compare diff shows it renamed.
 
@@ -194,6 +194,8 @@ The recheck is one `verifier` role call per thread, charged to the review budget
 Approval counts each earlier finding once, by fingerprint: the threads still open, plus the findings the finder raised again (their severity is fresh). Both count against `approval.max_severity`, so an earlier blocker blocks approval even if this run's finder missed it. If GraphQL cannot be read, the review is marked incomplete ("earlier review threads could not be read") and approval fails safe. `check_output` is unchanged.
 
 Replies pass through the same cleaning as other model text, so they cannot ping people or forge hidden markers. Sift applies thread actions before it posts the review, and logs a warning and goes on if one fails. A dry run computes the plan and applies nothing.
+
+GitHub lets a token resolve a review thread only with `contents: write`; `pull-requests: write` alone answers "Resource not accessible by integration" (seen in a live run with `GITHUB_TOKEN`). With `contents: read`, a fixed thread stays open, it no longer counts for approval, and the review says "fixed, but Sift could not resolve their threads".
 
 ## Usage tracking
 

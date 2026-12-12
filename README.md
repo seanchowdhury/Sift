@@ -8,7 +8,8 @@ Most AI reviewers post too much. Sift posts less, and posts only what survived a
 - A second model checks each candidate against the real code. The model must quote a line as proof, and Sift checks that the line exists.
 - It merges duplicates, skips findings it already posted, and honors a 👎 from a maintainer as a dismissal.
 - On each push it rechecks its own earlier inline comments. A comment whose issue is fixed gets a short reply saying why, and its thread is resolved. Unfixed ones stay open, and approval waits for them. Each new review lists every finding still open, linked to its thread, and Sift collapses its older reviews, so the newest review is the only one to read.
-- It caps inline comments (5 by default). The rest go into a collapsed list.
+- Every major or blocker finding posts inline. Minor and nit findings fill the inline slots left under a cap (5 by default), and the rest go into a collapsed list.
+- Each finding leads with a plain-English version: what is wrong, what would happen, and why it matters, tied to what the PR description and its linked issues say the PR is for. The technical detail and suggested fix sit in a collapsed section. The newest review opens with what the PR does and why.
 - It posts one review per run and a `sift` check run.
 - It can approve a PR. That is off until an admin turns it on.
 
@@ -34,7 +35,7 @@ Without an App, Sift uses `GITHUB_TOKEN` and signs in as `github-actions[bot]`. 
 
 ### 2. Add model keys
 
-Add `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` as Actions secrets. The defaults use both. If you change `roles` to use one provider, you need only that key.
+Add `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` as Actions secrets. The defaults use both. If you change `roles` to use one provider, you need only that key. For OpenAI models, add `OPENAI_API_KEY` and pass it as `openai-api-key`, as the example workflow does.
 
 ### 3. Add the workflow
 
@@ -54,15 +55,22 @@ Sift reads both files from the PR's base branch. A PR cannot change the rules th
 
 Comment `/sift review` on a PR to run a review now. It works on drafts and on PRs from skipped authors. Only users with write, maintain or admin permission can use it. Fork PRs are never reviewed.
 
+Before the finder starts, Sift estimates what the review will cost from the size of the diff. When the estimate is over `budget.max_usd_per_review`, Sift posts one comment with the estimate instead of reviewing, and edits that comment on later pushes. Someone with write access can then comment `/sift review --budget 4` to allow up to $4 for that one run, never more than `budget.max_override_usd`.
+
+The per-review cap does not limit what Sift spends in a month. Sift does not track spend across runs, so set a monthly limit on the provider account behind the key Sift uses: a workspace spend limit in the Anthropic Console, a project spend limit with "Enforce a hard limit" on the OpenAI platform, or a project spend cap on the Spend page in Google AI Studio for Gemini. Give Sift a key in its own workspace or project, so reaching the limit stops only Sift.
+
+The finder never reads files that match `scope.ignore` or the built-in ignore list (lockfiles, generated and vendored code), files that were only renamed, or files whose every hunk changes only whitespace. Whitespace means blank lines, trailing whitespace, and indentation in languages where indentation has no meaning. In Python, YAML and any language Sift does not list, indentation counts as a real change. No model decides what counts as cleanup.
+
 ## Run it locally
 
 ```
 export ANTHROPIC_API_KEY=...
 export GEMINI_API_KEY=...
+export OPENAI_API_KEY=...     # only for openai/ models
 sift review https://github.com/OWNER/REPO/pull/123
 ```
 
-`sift review` prints the review, the inline comments, the approval decision, the check result and what the run cost. It posts nothing unless you add `--post`. It still calls the models, so it costs money. It uses `GITHUB_TOKEN` when set, otherwise the token of your `gh` login.
+`sift review` prints the review, the inline comments, the approval decision, the check result and what the run cost. It posts nothing unless you add `--post`. It still calls the models, so it costs money. It uses `GITHUB_TOKEN` when set, otherwise the token of your `gh` login. `--budget N` raises the cap for this run, up to `budget.max_override_usd`.
 
 ### With your Claude Code login instead of API keys
 
@@ -71,7 +79,7 @@ gh auth login                  # once
 sift review https://github.com/OWNER/REPO/pull/123 --agent claude-code
 ```
 
-`--agent claude-code` runs `claude -p` headless for every role. The finder explores a temporary checkout of the PR head with read-only file tools. The verifier and summarizer are plain completions. No API key is used: Claude Code bills your login, and Sift removes `ANTHROPIC_API_KEY` and your GitHub tokens from its environment. Models named `anthropic/...` in `.sift.yml` run as is; any other model becomes Claude Code's default for that role. The cost line shows the API-equivalent price that Claude Code reports. Your subscription pays instead, so `budget.max_usd_per_review` is not enforced.
+`--agent claude-code` runs `claude -p` headless for every role. The finder explores a temporary checkout of the PR head with read-only file tools. The verifier and summarizer are plain completions. No API key is used: Claude Code bills your login, and Sift removes `ANTHROPIC_API_KEY` and your GitHub tokens from its environment. Models named `anthropic/...` in `.sift.yml` run as is; any other model becomes Claude Code's default for that role. The cost line shows the API-equivalent price that Claude Code reports. Your subscription pays instead, so Sift skips the pre-run estimate and `budget.max_usd_per_review` does not apply. The last line reports real spend and the notional subscription cost as two separate figures. Sift refuses `--agent claude-code` while a variable that routes Claude Code to a billed account is set (`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` or an `AWS_*` credential), because that run would not be on your login.
 
 ## Usage tracking
 
@@ -89,9 +97,9 @@ Every key is optional. Unknown keys are errors.
 | --- | --- | --- |
 | `roles.finder` | `anthropic/claude-sonnet-5-5` | Model that finds candidates. |
 | `roles.verifier` | `gemini/gemini-3.8-flash` | Model that checks each candidate. |
-| `roles.summarizer` | `gemini/gemini-3.8-flash` | Model that classifies a new push for approval reuse. |
+| `roles.summarizer` | `gemini/gemini-3.8-flash` | Model that writes the PR summary and classifies a new push for approval reuse. |
 | `review.level` | `standard` | `quick` is one finder pass, `standard` two, `deep` one per lens. |
-| `review.max_inline_findings` | `5` | Cap on inline comments. |
+| `review.max_inline_findings` | `5` | Cap on inline comments. Major and blocker findings always post inline and use up slots first. Minor and nit findings get what is left. |
 | `review.min_severity` | `minor` | Lower findings never go inline. |
 | `review.lenses` | all four | `logic`, `security`, `concurrency`, `api_contract`. |
 | `review.enable` | `[]` | Turn on `style`, `naming`, `docs`, `tests` or `speculative`. |
@@ -107,7 +115,10 @@ Every key is optional. Unknown keys are errors.
 | `approval.allowed_authors` | `[]` | If set, only these authors can be approved. |
 | `approval.required_labels` | `[]` | If set, the PR needs all of them. |
 | `approval.reuse` | `diff <= same_intent AND review = pass` | When an earlier approval survives a push. |
-| `budget.max_usd_per_review` | `1.0` | Spend cap for one review, finder included. |
+| `budget.max_usd_per_review` | `1.0` | Spend cap for one review, finder included. Sift estimates the cost first and does not start a review over it. |
+| `budget.max_override_usd` | `10.0` | The most a `/sift review --budget N` comment can allow for one run. |
+| `explain.findings` | `true` | Lead each finding with a plain-English version and fold the technical detail. The verifier writes it in the call it already makes. |
+| `explain.summary` | `true` | Open the review with what the PR does and why. One summarizer call per review. |
 | `check.fail_on` | `blocker` | The check fails at this severity or above. `never` disables failing. |
 
 Lockfiles, build output, minified files and generated code are always ignored. Workflows, `.github/actions`, `CODEOWNERS`, `.sift.yml`, `REVIEW.md` and `.pr_agent.toml` are always protected from approval.
@@ -159,9 +170,9 @@ If submitting an approval fails, for example the token lacks permission, Sift sa
 
 ## Providers
 
-Models use [LiteLLM](https://docs.litellm.ai/) ids such as `anthropic/<model>` or `gemini/<model>`.
+Models use [LiteLLM](https://docs.litellm.ai/) ids such as `anthropic/<model>`, `gemini/<model>` or `openai/<model>`.
 
-- Anthropic and Gemini are the supported v1 providers. Live runs against Gemini are still to do.
+- Anthropic, Gemini and OpenAI are the supported providers. The benchmark has run Gemini mappings; a live review on a real PR with Gemini or OpenAI is still to do.
 - Other LiteLLM providers should work but are untested.
 - The model ids in the examples are placeholders. Use ids your keys can call.
 
@@ -172,8 +183,8 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 - GitHub pull requests only.
 - Fork PRs are skipped. Reviewing them safely needs `pull_request_target`, which Sift does not support yet.
 - Sift resolves a thread only when the verifier model quotes a line of the current code as proof of the fix. When it cannot tell, the thread stays open. It rechecks only threads whose file changed since the comment was made.
-- There is no monthly cost cap. The per-review cap works. A cap across runs needs state.
-- The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 16 PRs; Gemini mappings are not measured yet.
+- There is no monthly cost cap in Sift. Set one on the provider account (see [Commands](#commands)).
+- The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 50 PRs and found Sonnet finding with Opus verifying the best of them. Gemini Flash and Carbon mappings did no better at the same cost (see [the Gemini report](benchmark/reports/2026-12-12-gemini-25.md)). On the first 25 PRs, OpenAI's Astra finding found more (46% with Opus verifying and 45% with Sonnet, against 38%) at 1.3 to 1.5 times the cost, and all-Luna found 36% for $0.003 per PR (see [the OpenAI report](benchmark/reports/2026-12-12-openai-25.md)).
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.
 - 👎 dismisses inline comments only, and only from users with write access who are not the PR author. Findings on lines outside the diff go into the review body and cannot be dismissed.
-- The budget counts only calls that LiteLLM can price.
+- The budget counts only calls that LiteLLM can price. The review names any model it could not price.

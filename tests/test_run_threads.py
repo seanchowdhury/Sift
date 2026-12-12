@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from conftest import make_candidate, make_file, make_pr, sync
-from fake_github import BOT, FakeGitHub, finder_returning, source_file, verifier_by_title
+from fake_github import BOT, FakeGitHub, backend_of, finder_returning, source_file, verifier_by_title
 from fakes import FakeModel
 
 from sift.__main__ import format_dry_run
@@ -32,6 +32,7 @@ def recheck_model(status: str = "fixed", evidence: str = "safe_thing_5()", calls
         if "recheck whether" in system:
             return {"status": status, "evidence": evidence, "reason": "the query is parameterized now"}
         return verify(model, system, user)
+
     return FakeModel(answer)
 
 
@@ -41,24 +42,40 @@ def rechecks(model: FakeModel) -> int:
 
 def first_push(**kw) -> FakeGitHub:
     """Push 1 at OLD_HEAD: the finder raises one blocker on line 5 and Sift posts it."""
-    gh = FakeGitHub(make_pr(head_sha=OLD_HEAD), [make_file("app/db.py", PATCH)],
-                    texts={"app/db.py": source_file(), ".sift.yml": "review:\n  max_inline_findings: 3\n"}, **kw)
+    gh = FakeGitHub(
+        make_pr(head_sha=OLD_HEAD),
+        [make_file("app/db.py", PATCH)],
+        texts={"app/db.py": source_file(), ".sift.yml": "review:\n  max_inline_findings: 3\n"},
+        **kw,
+    )
     push(gh, [blocker()])
     assert len(gh.thread_ids()) == 1 and gh.created[0]["event"] == "COMMENT"
     return gh
 
 
-def push(gh, candidates=(), *, head=OLD_HEAD, text=None, diff=TOUCHES_DB, model=None, mode=Mode.ON, dry_run=False,
-         ) -> RunResult:
+def push(
+    gh,
+    candidates=(),
+    *,
+    head=OLD_HEAD,
+    text=None,
+    diff=TOUCHES_DB,
+    model=None,
+    mode=Mode.ON,
+    dry_run=False,
+) -> RunResult:
     """A new push: a new head, optionally new file text, and what compare says changed since OLD_HEAD."""
     gh.pr = make_pr(head_sha=head)
     if text is not None:
         gh.texts["app/db.py"] = text
     gh.diffs[(OLD_HEAD, head)] = diff
     model = model or recheck_model()
-    return sync(run)(gh, Trigger(7, manual=False), Settings(mode=mode, bot_login=BOT, github_token="tok",
-                                                             dry_run=dry_run),
-                     model_factory=lambda budget: model, find=finder_returning(candidates))
+    return sync(run)(
+        gh,
+        Trigger(7, manual=False),
+        Settings(mode=mode, bot_login=BOT, github_token="tok", dry_run=dry_run),
+        backend_of(lambda budget: model, finder_returning(candidates)),
+    )
 
 
 def test_a_fixed_finding_is_resolved_with_a_reason_and_approval_follows():
@@ -82,7 +99,7 @@ def test_the_recheck_is_billed_to_the_verifier_role():
     model = recheck_model()
     model.roles.clear()
     push(gh, head=NEW_HEAD, text=FIXED_SOURCE, model=model)
-    assert model.roles == ["verifier"] and rechecks(model) == 1
+    assert model.roles == ["verifier", "summarizer"] and rechecks(model) == 1
 
 
 def test_a_finding_the_model_is_unsure_about_stays_open_and_blocks_approval():
@@ -257,10 +274,27 @@ def test_a_dry_run_plans_the_resolve_and_applies_nothing():
 
 def test_a_comment_a_person_wrote_is_never_touched():
     gh = first_push()
-    gh.threads.append({"id": "TP", "isResolved": False, "isOutdated": False, "path": "app/db.py", "line": 9,
-                       "originalLine": 9, "resolvedBy": None,
-                       "comments": {"nodes": [{"databaseId": 7, "diffHunk": "", "originalCommit": {"oid": OLD_HEAD},
-                                               "body": "**Blocker** · mine <!-- sift:fp=aaaaaaaaaaaa -->"}]}})
+    gh.threads.append(
+        {
+            "id": "TP",
+            "isResolved": False,
+            "isOutdated": False,
+            "path": "app/db.py",
+            "line": 9,
+            "originalLine": 9,
+            "resolvedBy": None,
+            "comments": {
+                "nodes": [
+                    {
+                        "databaseId": 7,
+                        "diffHunk": "",
+                        "originalCommit": {"oid": OLD_HEAD},
+                        "body": "**Blocker** · mine <!-- sift:fp=aaaaaaaaaaaa -->",
+                    }
+                ]
+            },
+        }
+    )
     push(gh, head=NEW_HEAD, text=FIXED_SOURCE)
     assert gh.resolve_log == [gh.threads[0]["id"]]
 
@@ -268,8 +302,9 @@ def test_a_comment_a_person_wrote_is_never_touched():
 def test_a_new_run_hides_sifts_older_review_and_the_finding_it_resolved():
     gh = first_push()
     old_review, old_comment = gh.review_log[0]["node_id"], gh.comment_log[0]["node_id"]
-    gh.review_log.append({"id": 1, "node_id": "RHUMAN", "state": "COMMENTED", "body": "lgtm",
-                          "user": {"login": "maint"}})
+    gh.review_log.append(
+        {"id": 1, "node_id": "RHUMAN", "state": "COMMENTED", "body": "lgtm", "user": {"login": "maint"}}
+    )
     push(gh, head=NEW_HEAD, text=FIXED_SOURCE)
     assert gh.minimized == [(old_review, "OUTDATED"), (old_comment, "RESOLVED")]
 

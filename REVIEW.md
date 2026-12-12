@@ -25,7 +25,7 @@ Any text a model wrote that ends up in a GitHub comment, review or check goes th
 `except Exception` or a bare `except` must log the error and turn it into a visible outcome, such as a `Rejected` verdict or a coverage problem. It must not `pass` or return a value that looks like success.
 
 ## I/O stays in the shell modules
-Only `run.py`, `github.py`, `llm.py`, `finder.py` and `__main__.py` may call the network, start subprocesses or read environment variables. Other modules in `src/sift/` take what they need as arguments.
+Only the boundary modules `run.py`, `github.py`, `llm.py`, `finder.py`, `agent_harness.py`, `agents.py`, `workspace.py`, `backend.py` and `__main__.py` may call the network, start subprocesses, touch the filesystem outside the cache or read environment variables. Other modules in `src/sift/` take what they need as arguments.
 
 ## Domain values are frozen dataclasses
 A new type that crosses a module boundary is a `@dataclass(frozen=True)`. Code must not mutate a value after a pipeline stage returns it.

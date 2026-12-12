@@ -14,6 +14,10 @@ Route each approved edit by who it helps:
 
 Skip reflect only for a one-line answer or when the user says to skip it.
 
+## Before you push
+
+Read `REVIEW.md` and check your new code against each rule. Sift's own review applies those rules to every PR here, and agents keep breaking the same few, such as blocking GitHub calls inside async code, broad excepts that only log, and model or GitHub JSON used without an `isinstance` check.
+
 ## Testing a Sift change live (only when asked)
 
 Do this only when the user asks for a live test. It is not part of the normal flow for a PR.
@@ -28,3 +32,24 @@ The Sift workflow runs `uses: ./`, so a PR runs its own copy of Sift. A PR opene
 6. Close the PR (never merge it) and remove its worktree.
 
 Each push costs a few cents of model credit and about 2 minutes.
+
+## Running the tests
+
+The `Tests` workflow runs `ruff check`, `ruff format --check`, `mypy` and `pytest` on every PR. To run them locally, make a
+virtualenv outside the repo (the session scratchpad works) and install Sift with its dev tools:
+
+```bash
+python3 -m venv <venv>
+<venv>/bin/pip install -e ".[dev]"
+<venv>/bin/ruff format .
+<venv>/bin/ruff check .
+<venv>/bin/mypy
+<venv>/bin/pytest -q
+```
+
+Keep `".[dev]"` quoted. In zsh, an unquoted `$dir[dev]` reads as an array index.
+
+## Before a paid benchmark run
+
+1. When a change adds a provider or new models, call PR-Agent once on each new model with an invalid key and `CONFIG__NUM_RETRIES=0`, as the finder does. Any error other than an authentication error is a bug to fix first. A request parameter one model accepts, another can reject, so checking the cheapest model is not enough.
+2. Run each new mapping with `--limit 1` before the full run (a workflow dispatch with `limit` set to 1). The `benchmark:smoke` label runs only `sonnet-opus`. A missing key, an account with no credits or a low rate limit then costs cents instead of a full run.

@@ -30,7 +30,7 @@ class Issue:
 class Case:
     """One pull request with known defects."""
 
-    id: str                      # "<repo>#<number>", unique in the case set
+    id: str  # "<repo>#<number>", unique in the case set
     pr_url: str
     issues: tuple[Issue, ...]
 
@@ -93,10 +93,10 @@ class Outcome:
     mapping: str
     case: str
     seconds: float
-    error: str | None              # set when the review crashed; the lists are then empty
-    skipped: str | None            # set when Sift decided not to review
-    incomplete: tuple[str, ...]    # Coverage.problems: the review ran but did not cover everything
-    cost: Mapping[str, RoleCost]   # by role
+    error: str | None  # set when the review crashed; the lists are then empty
+    skipped: str | None  # set when Sift decided not to review
+    incomplete: tuple[str, ...]  # Coverage.problems: the review ran but did not cover everything
+    cost: Mapping[str, RoleCost]  # by role
     candidates: tuple[CandidateOut, ...]
     posted: tuple[PostedOut, ...]
 
@@ -115,7 +115,11 @@ class Outcome:
             return Location(**x)
 
         return cls(
-            mapping=d["mapping"], case=d["case"], seconds=d["seconds"], error=d["error"], skipped=d["skipped"],
+            mapping=d["mapping"],
+            case=d["case"],
+            seconds=d["seconds"],
+            error=d["error"],
+            skipped=d["skipped"],
             incomplete=tuple(d["incomplete"]),
             cost={role: RoleCost(**c) for role, c in d["cost"].items()},
             candidates=tuple(CandidateOut(**{**c, "where": loc(c["where"])}) for c in d["candidates"]),

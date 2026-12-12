@@ -27,16 +27,50 @@ def usage(finder=0.10, verifier=0.02, model="vm"):
 
 def week_of_runs():
     return [
-        make_record(pr_number=7, finished_at="2026-01-05T10:00:00+00:00", posted_inline=2, incomplete=("1 file(s)",),
-                    usage=usage(), total_usd=0.12, approval_action="would_not_approve"),
-        make_record(pr_number=7, finished_at="2026-01-06T10:00:00+00:00", posted_inline=1,
-                    usage=usage(0.05, 0.01), total_usd=0.06, approval_action="approve"),
-        make_record(pr_number=8, outcome="skipped", skip_reason="draft PR", usage={}, total_usd=0.0,
-                    posted_inline=0, approval_action="none", finished_at="2026-01-07T10:00:00+00:00"),
-        make_record(pr_number=9, outcome="error", skip_reason="OSError", usage={}, total_usd=0.0, posted_inline=0,
-                    approval_action="none"),
-        make_record(pr_number=8, finished_at="2026-01-08T10:00:00+00:00", posted_inline=0, usage=usage(0.2, 0.0, "vm2"),
-                    total_usd=0.2, approval_action="would_approve"),
+        make_record(
+            pr_number=7,
+            finished_at="2026-01-05T10:00:00+00:00",
+            posted_inline=2,
+            incomplete=("1 file(s)",),
+            usage=usage(),
+            total_usd=0.12,
+            approval_action="would_not_approve",
+        ),
+        make_record(
+            pr_number=7,
+            finished_at="2026-01-06T10:00:00+00:00",
+            posted_inline=1,
+            usage=usage(0.05, 0.01),
+            total_usd=0.06,
+            approval_action="approve",
+        ),
+        make_record(
+            pr_number=8,
+            outcome="skipped",
+            skip_reason="draft PR",
+            usage={},
+            total_usd=0.0,
+            posted_inline=0,
+            approval_action="none",
+            finished_at="2026-01-07T10:00:00+00:00",
+        ),
+        make_record(
+            pr_number=9,
+            outcome="error",
+            skip_reason="OSError",
+            usage={},
+            total_usd=0.0,
+            posted_inline=0,
+            approval_action="none",
+        ),
+        make_record(
+            pr_number=8,
+            finished_at="2026-01-08T10:00:00+00:00",
+            posted_inline=0,
+            usage=usage(0.2, 0.0, "vm2"),
+            total_usd=0.2,
+            approval_action="would_approve",
+        ),
     ]
 
 
@@ -72,17 +106,18 @@ def test_the_rendered_report_shows_totals_roles_approvals_and_pull_requests():
     text = render_report(aggregate(week_of_runs()), repository=REPO, days=7)
     assert "## Sift usage for acme/widgets, last 7 days" in text
     assert "| Runs | 5 |" in text and "| PRs reviewed | 2 |" in text and "| Total cost | $0.3800 |" in text
-    assert "| finder | fm | 6 | 3,000 | 600 | $0.3500 |" in text
+    assert "| finder | fm | api | 6 | 3,000 | 600 | $0.3500 |" in text
     assert "| would_approve | 1 |" in text
     assert "| #7 | 2 | 3 | $0.1800 | approve |" in text
     assert "API-equivalent" not in text
 
 
-def test_the_report_says_how_much_of_the_cost_a_subscription_paid_for():
-    records = [make_record(total_usd=0.25, billing="subscription"), make_record(total_usd=0.1)]
+def test_the_report_shows_notional_subscription_spend_apart_from_real_spend():
+    records = [make_record(total_usd=0.1, subscription_usd=0.25), make_record(total_usd=0.1)]
     text = render_report(aggregate(records), repository=REPO, days=7)
-    assert "| Total cost | $0.3500 |" in text
-    assert "| of which API-equivalent, billed to your Claude Code login, not capped | $0.2500 |" in text
+    assert "| Total cost | $0.2000 |" in text
+    assert "| Subscription cost, not billed | $0.2500 |" in text
+    assert "Subscription cost" not in render_report(aggregate([make_record()]), repository=REPO, days=7)
 
 
 def test_bad_records_are_named_in_the_report_and_an_empty_week_says_so():
@@ -100,8 +135,12 @@ def archive(**files: str) -> bytes:
 
 
 def entry(artifact_id: int, name: str | None = None, created="2026-01-08T09:00:00Z", expired=False):
-    return {"id": artifact_id, "name": name or f"{ARTIFACT_PREFIX}{artifact_id}-100-1", "expired": expired,
-            "created_at": created}
+    return {
+        "id": artifact_id,
+        "name": name or f"{ARTIFACT_PREFIX}{artifact_id}-100-1",
+        "expired": expired,
+        "created_at": created,
+    }
 
 
 @pytest.fixture
@@ -112,9 +151,8 @@ def github():
 
 def serve_artifacts(mock, entries):
     route = mock.get(f"/repos/{REPO}/actions/artifacts")
-    pages = [entries[i:i + 100] for i in range(0, max(len(entries), 1), 100)]
-    route.side_effect = [httpx.Response(200, json={"total_count": len(entries), "artifacts": page})
-                         for page in pages]
+    pages = [entries[i : i + 100] for i in range(0, max(len(entries), 1), 100)]
+    route.side_effect = [httpx.Response(200, json={"total_count": len(entries), "artifacts": page}) for page in pages]
     return route
 
 
@@ -123,10 +161,17 @@ def serve_zip(mock, artifact_id, content: bytes):
 
 
 def test_only_live_sift_artifacts_inside_the_window_are_chosen():
-    chosen, unreadable = in_window([
-        entry(1), entry(2, created="2026-01-02T00:00:00Z"), entry(3, expired=True),
-        entry(4, name="coverage-report"), entry(5, created="not a date"), entry(6, created="2026-01-03T12:00:00Z"),
-    ], SINCE)
+    chosen, unreadable = in_window(
+        [
+            entry(1),
+            entry(2, created="2026-01-02T00:00:00Z"),
+            entry(3, expired=True),
+            entry(4, name="coverage-report"),
+            entry(5, created="not a date"),
+            entry(6, created="2026-01-03T12:00:00Z"),
+        ],
+        SINCE,
+    )
     assert [a["id"] for a in chosen] == [1, 6] and unreadable == 1
 
 
@@ -175,8 +220,7 @@ def test_a_failing_download_that_is_not_a_missing_artifact_stops_the_report(gith
 def test_the_zip_redirect_is_followed_without_sending_the_token_to_the_storage_host(github):
     client, mock = github
     storage = "https://storage.test"
-    mock.get(f"/repos/{REPO}/actions/artifacts/1/zip").respond(
-        302, headers={"Location": f"{storage}/blob/1?sig=abc"})
+    mock.get(f"/repos/{REPO}/actions/artifacts/1/zip").respond(302, headers={"Location": f"{storage}/blob/1?sig=abc"})
     blob = mock.get(f"{storage}/blob/1").respond(content=b"PK-bytes")
     assert client.artifact_zip(1) == b"PK-bytes"
     assert "Authorization" not in blob.calls[0].request.headers
@@ -200,8 +244,15 @@ def test_the_report_command_prints_markdown_or_writes_it_to_a_file(github, monke
     assert "| #42 |" in target.read_text() and str(target) in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("argv", [["report"], ["report", "--repo", "nope"], ["report", "--repo", REPO, "--days", "0"],
-                                  ["report", "--repo", REPO, "--days", "x"]])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["report"],
+        ["report", "--repo", "nope"],
+        ["report", "--repo", REPO, "--days", "0"],
+        ["report", "--repo", REPO, "--days", "x"],
+    ],
+)
 def test_the_report_command_rejects_bad_arguments(argv, capsys):
     with pytest.raises(SystemExit) as stop:
         main(argv, env={"GITHUB_TOKEN": "tok"})

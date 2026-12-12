@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Protocol
 
 from sift import __version__
-from sift import finder as finder_module
 from sift.approval import (
     Action,
     Approve,
@@ -29,17 +28,23 @@ from sift.approval import (
     parse_reuse_rule,
     reuse_outcome,
 )
+from sift.backend import Backend
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
-from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triage, Verified
+from sift.context import PrDescription
+from sift.domain import ChangedFile, Coverage, PrSummary, PullRequestFacts, Rejected, Triage, Verified
+from sift.estimate import estimate
+from sift.explain import summarize
 from sift.github import GitHubError
 from sift.harness import FinderResult
-from sift.llm import Budget, BudgetExceeded, ModelClient, finder_cost_usd
+from sift.llm import Budget, BudgetExceeded, ModelClient, token_price_usd
 from sift.render import (
+    OVER_BUDGET_MARKER,
     CheckConclusion,
     CheckOutput,
     RenderedReview,
     check_output,
     one_line,
+    over_budget_comment,
     patch_lines,
     render_review,
 )
@@ -61,7 +66,7 @@ from sift.threads import (
     plan,
 )
 from sift.triage import FINGERPRINT_MARKER, triage
-from sift.usage import NO_ACTION, Billing, RunRecord, TriggerKind, build_record
+from sift.usage import NO_ACTION, RunRecord, TriggerKind, build_record
 from sift.verify import MAX_CONCURRENCY, verify_all
 
 log = logging.getLogger("sift")
@@ -69,8 +74,6 @@ log = logging.getLogger("sift")
 CHECK_NAME = "sift"
 WRITE_ROLES = frozenset({"admin", "maintain", "write"})
 
-Finder = Callable[[str, SiftConfig, str], Awaitable[FinderResult]]
-ModelFactory = Callable[[Budget], ModelClient]
 Clock = Callable[[], datetime]
 
 
@@ -82,6 +85,10 @@ class GitHubApi(Protocol):
     def reviews(self, number: int) -> list[dict]: ...
     def review_comments(self, number: int) -> list[dict]: ...
     def comment_reactions(self, comment_id: int) -> list[dict]: ...
+    def issue(self, number: int) -> tuple[str, str] | None: ...
+    def issue_comments(self, number: int) -> list[dict]: ...
+    def create_issue_comment(self, number: int, body: str) -> None: ...
+    def update_issue_comment(self, comment_id: int, body: str) -> None: ...
     def review_threads(self, number: int) -> list[dict]: ...
     def resolve_thread(self, thread_id: str) -> None: ...
     def unresolve_thread(self, thread_id: str) -> None: ...
@@ -96,9 +103,12 @@ class GitHubApi(Protocol):
 
 @dataclass(frozen=True)
 class Trigger:
+    """`budget_usd` is what a `/sift review --budget N` asked for. Only a manual run carries one."""
+
     pr_number: int
     manual: bool
     actor: str | None = None
+    budget_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -107,7 +117,6 @@ class Settings:
     bot_login: str
     github_token: str
     dry_run: bool = False
-    billing: Billing = "api"
 
 
 @dataclass(frozen=True)
@@ -119,6 +128,10 @@ class Findings:
     plan: ThreadPlan = ThreadPlan()
     resolved: tuple[EarlierThread, ...] = ()
     pr_url: str = ""
+    mechanical: int = 0
+    unpriced: tuple[str, ...] = ()
+    summary: PrSummary | None = None
+    summary_failed: bool = False
 
     @property
     def threads_resolved(self) -> int:
@@ -160,8 +173,9 @@ def _is_bot(item: Mapping, bot_login: str) -> bool:
     return (item.get("user") or {}).get("login", "").lower() == bot_login.lower()
 
 
-def _earlier_fingerprints(gh: GitHubApi, pr: PullRequestFacts, reviews: Sequence[Mapping],
-                          comments: Sequence[Mapping], bot_login: str) -> tuple[set[str], set[str]]:
+def _earlier_fingerprints(
+    gh: GitHubApi, pr: PullRequestFacts, reviews: Sequence[Mapping], comments: Sequence[Mapping], bot_login: str
+) -> tuple[set[str], set[str]]:
     """Fingerprints of Sift's earlier findings on this PR, and those a thumbs-down dismissed.
 
     Only a user with write access who is not the PR author can dismiss, so an author cannot
@@ -196,8 +210,9 @@ def _bare(login: str) -> str:
     return login.lower().removesuffix("[bot]")
 
 
-def _earlier_threads(gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Mapping],
-                     bot_login: str) -> list[EarlierThread]:
+def _earlier_threads(
+    gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Mapping], bot_login: str
+) -> list[EarlierThread]:
     """Sift's own inline threads on this PR, each with its state.
 
     A thread is Sift's when its first comment is one of the bot's REST comments. As with a thumbs-down, only a
@@ -226,8 +241,9 @@ def _earlier_threads(gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Map
     return found
 
 
-def _read_threads(gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Mapping],
-                  bot_login: str) -> list[EarlierThread] | None:
+def _read_threads(
+    gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Mapping], bot_login: str
+) -> list[EarlierThread] | None:
     """None when GitHub would not give the threads up, so the run can say its review is incomplete."""
     try:
         return _earlier_threads(gh, pr, comments, bot_login)
@@ -236,8 +252,9 @@ def _read_threads(gh: GitHubApi, pr: PullRequestFacts, comments: Sequence[Mappin
         return None
 
 
-def _threads_to_recheck(gh: GitHubApi, head_sha: str,
-                        threads: Sequence[EarlierThread]) -> list[tuple[EarlierThread, bool]]:
+def _threads_to_recheck(
+    gh: GitHubApi, head_sha: str, threads: Sequence[EarlierThread]
+) -> list[tuple[EarlierThread, bool]]:
     """Threads whose file changed since the commit they were made on, each with whether the file may have been renamed.
 
     A commit GitHub can no longer compare (after a force-push) counts as changed and possibly renamed.
@@ -266,8 +283,9 @@ def _threads_to_recheck(gh: GitHubApi, head_sha: str,
     return due
 
 
-async def _recheck(gh: GitHubApi, pr: PullRequestFacts, cfg: SiftConfig, client: ModelClient,
-                   due: Sequence[tuple[EarlierThread, bool]]) -> dict[str, Recheck]:
+async def _recheck(
+    gh: GitHubApi, pr: PullRequestFacts, cfg: SiftConfig, client: ModelClient, due: Sequence[tuple[EarlierThread, bool]]
+) -> dict[str, Recheck]:
     """Ask the verifier whether each earlier finding is fixed. Any trouble leaves the answer `Unclear`."""
     semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
 
@@ -278,12 +296,12 @@ async def _recheck(gh: GitHubApi, pr: PullRequestFacts, cfg: SiftConfig, client:
             log.warning("could not read %s: %s", thread.path, error)
             return thread.thread_id, Unclear("the file could not be read")
         if text is None:
-            return thread.thread_id, Unclear("the file was renamed") if renamed else \
-                Fixed("the file was removed", "")
+            return thread.thread_id, Unclear("the file was renamed") if renamed else Fixed("the file was removed", "")
         async with semaphore:
             try:
-                answer = await client.complete_json("verifier", cfg.roles.verifier, RECHECK_SYSTEM,
-                                                    build_prompt(thread, text))
+                answer = await client.complete_json(
+                    "verifier", cfg.roles.verifier, RECHECK_SYSTEM, build_prompt(thread, text)
+                )
             except BudgetExceeded as error:
                 return thread.thread_id, Unclear(str(error))
             except Exception as error:
@@ -311,8 +329,13 @@ def _apply_threads(gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan)
     return tuple(resolved)
 
 
-def _hide_older(gh: GitHubApi, reviews: Sequence[Mapping], comments: Sequence[Mapping],
-                resolved: Sequence[EarlierThread], bot_login: str) -> None:
+def _hide_older(
+    gh: GitHubApi,
+    reviews: Sequence[Mapping],
+    comments: Sequence[Mapping],
+    resolved: Sequence[EarlierThread],
+    bot_login: str,
+) -> None:
     """Collapse Sift's earlier reviews as outdated, and the findings it just resolved as resolved.
 
     Runs only after the new review is posted, which lists every finding still open, so nothing current is hidden.
@@ -332,31 +355,74 @@ def _hide_older(gh: GitHubApi, reviews: Sequence[Mapping], comments: Sequence[Ma
 
 def _post_check(gh: GitHubApi, pr: PullRequestFacts, output: CheckOutput) -> None:
     try:
-        gh.create_check_run(head_sha=pr.head_sha, name=CHECK_NAME, conclusion=output.conclusion,
-                            title=output.title, summary=output.summary)
+        gh.create_check_run(
+            head_sha=pr.head_sha,
+            name=CHECK_NAME,
+            conclusion=output.conclusion,
+            title=output.title,
+            summary=output.summary,
+        )
     except GitHubError as error:
         log.warning("could not post the `%s` check run: %s", CHECK_NAME, error)
 
 
-def _skip(gh: GitHubApi, pr: PullRequestFacts, settings: Settings, reason: str, *,
-          conclusion: CheckConclusion, title: str) -> CheckOutput:
+def _skip(
+    gh: GitHubApi, pr: PullRequestFacts, settings: Settings, reason: str, *, conclusion: CheckConclusion, title: str
+) -> CheckOutput:
     check = CheckOutput(conclusion, title, reason)
     if not settings.dry_run and not pr.is_fork:
         _post_check(gh, pr, check)
     return check
 
 
-async def _reuse_outcome(gh: GitHubApi, pr: PullRequestFacts, prior: PriorApproval, cfg: SiftConfig,
-                         client: ModelClient, policy_passed: bool) -> ReuseOutcome:
+def _post_over_budget(gh: GitHubApi, pr: PullRequestFacts, bot_login: str, body: str) -> None:
+    """Edit Sift's earlier over-budget comment, or post one, so each push does not add another."""
+    try:
+        earlier = [
+            c
+            for c in gh.issue_comments(pr.number)
+            if _is_bot(c, bot_login) and OVER_BUDGET_MARKER in (c.get("body") or "")
+        ]
+        comment_id = earlier[-1].get("id") if earlier else None
+        if isinstance(comment_id, int):
+            gh.update_issue_comment(comment_id, body)
+        else:
+            gh.create_issue_comment(pr.number, body)
+    except GitHubError as error:
+        log.warning("could not post the over-budget comment: %s", error)
+
+
+def _dismiss_unreviewed_approval(gh: GitHubApi, pr: PullRequestFacts, settings: Settings) -> None:
+    """An approval of an earlier commit must not cover changes Sift did not review. Dismissing it leaves it stale,
+    so a later review can approve again under the reuse rule."""
+    prior = find_prior(gh.reviews(pr.number), settings.bot_login)
+    if settings.mode is not Mode.ON or prior is None or prior.state != "approved" or prior.commit == pr.head_sha:
+        return
+    try:
+        gh.dismiss_review(
+            pr.number, prior.review_id, "Sift: the new changes are over the review budget, so unreviewed."
+        )
+    except GitHubError as error:
+        log.warning("could not dismiss the approval of %s: %s", prior.commit[:7], error)
+
+
+async def _reuse_outcome(
+    gh: GitHubApi, pr: PullRequestFacts, prior: PriorApproval, cfg: SiftConfig, client: ModelClient, policy_passed: bool
+) -> ReuseOutcome:
     rule = parse_reuse_rule(cfg.approval.reuse)
     if prior.commit == pr.head_sha:
         return reuse_outcome(rule, commit_present=True, intent=Intent.IDENTICAL, review_passed=policy_passed)
-    if prior.commit not in gh.pr_commit_shas(pr.number):
+    if prior.commit not in await asyncio.to_thread(gh.pr_commit_shas, pr.number):
         return ReuseOutcome(commit_present=False, intent=Intent.NEW, allowed=False)
+    earlier_pr_diff, head_pr_diff = await asyncio.gather(
+        asyncio.to_thread(gh.compare_diff, pr.base_sha, prior.commit),
+        asyncio.to_thread(gh.compare_diff, pr.base_sha, pr.head_sha),
+    )
     intent = await classify_intent(
-        client, cfg.roles.summarizer,
-        earlier_pr_diff=gh.compare_diff(pr.base_sha, prior.commit),
-        head_pr_diff=gh.compare_diff(pr.base_sha, pr.head_sha),
+        client,
+        cfg.roles.summarizer,
+        earlier_pr_diff=earlier_pr_diff,
+        head_pr_diff=head_pr_diff,
         fetch_delta=lambda: gh.compare_diff(prior.commit, pr.head_sha),
     )
     return reuse_outcome(rule, commit_present=True, intent=intent, review_passed=policy_passed)
@@ -373,67 +439,135 @@ def _coverage(finder_result: FinderResult, verified: Sequence, reviewable: set[s
     )
 
 
-async def pr_agent_find(pr_url: str, cfg: SiftConfig, token: str) -> FinderResult:
-    return await finder_module.find(pr_url, cfg, token)
-
-
-async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_factory: ModelFactory,
-              find: Finder = pr_agent_find, now: Clock = utc_now) -> RunResult:
+async def run(
+    gh: GitHubApi, trigger: Trigger, settings: Settings, backend: Backend, *, now: Clock = utc_now
+) -> RunResult:
     started_at = now()
-    pr = gh.pull_request(trigger.pr_number)
+    pr = await asyncio.to_thread(gh.pull_request, trigger.pr_number)
 
-    def finish(*, skipped: str | None = None, review: RenderedReview | None = None, event: str = "COMMENT",
-               action: Action = NO_ACTION, check: CheckOutput | None = None, budget: Budget | None = None,
-               findings: Findings | None = None, candidates: int = 0, verified: Sequence[Verified] = ()) -> RunResult:
+    def finish(
+        *,
+        skipped: str | None = None,
+        review: RenderedReview | None = None,
+        event: str = "COMMENT",
+        action: Action = NO_ACTION,
+        check: CheckOutput | None = None,
+        budget: Budget | None = None,
+        findings: Findings | None = None,
+        candidates: int = 0,
+        verified: Sequence[Verified] = (),
+    ) -> RunResult:
         record = build_record(
-            sift_version=__version__, repository=pr.base_repo, pr_number=pr.number, head_sha=pr.head_sha,
-            trigger=trigger_kind(trigger), started_at=started_at.isoformat(timespec="seconds"),
-            finished_at=now().isoformat(timespec="seconds"), mode=settings.mode, dry_run=settings.dry_run,
-            usage=budget.usage if budget else {}, skipped=skipped,
-            files_reviewed=findings.files_reviewed if findings else 0, candidates=candidates, verified=verified,
-            triage=findings.triage if findings else None, coverage=findings.coverage if findings else Coverage(),
-            action=action, check=check, threads_resolved=findings.threads_resolved if findings else 0,
-            threads_still_open=len(findings.earlier_open) if findings else 0, billing=settings.billing)
-        return RunResult(record, skipped, review, event, action, check, tuple(verified),
-                         findings.triage if findings else None, findings.plan if findings else ThreadPlan())
+            sift_version=__version__,
+            repository=pr.base_repo,
+            pr_number=pr.number,
+            head_sha=pr.head_sha,
+            trigger=trigger_kind(trigger),
+            started_at=started_at.isoformat(timespec="seconds"),
+            finished_at=now().isoformat(timespec="seconds"),
+            mode=settings.mode,
+            dry_run=settings.dry_run,
+            usage=budget.usage if budget else {},
+            skipped=skipped,
+            files_reviewed=findings.files_reviewed if findings else 0,
+            candidates=candidates,
+            verified=verified,
+            triage=findings.triage if findings else None,
+            coverage=findings.coverage if findings else Coverage(),
+            action=action,
+            check=check,
+            threads_resolved=findings.threads_resolved if findings else 0,
+            threads_still_open=len(findings.earlier_open) if findings else 0,
+        )
+        return RunResult(
+            record,
+            skipped,
+            review,
+            event,
+            action,
+            check,
+            tuple(verified),
+            findings.triage if findings else None,
+            findings.plan if findings else ThreadPlan(),
+        )
 
     if trigger.manual and trigger.actor is not None:
-        role = gh.permission(trigger.actor)
+        role = await asyncio.to_thread(gh.permission, trigger.actor)
         if role not in WRITE_ROLES:
             return finish(skipped=f"{trigger.actor} has {role} permission; `/sift review` needs write access")
 
-    files = gh.changed_files(pr.number)
+    files, config_text, guidance_text = await asyncio.gather(
+        asyncio.to_thread(gh.changed_files, pr.number),
+        asyncio.to_thread(gh.file_text, CONFIG_PATH, pr.base_sha),
+        asyncio.to_thread(gh.file_text, GUIDANCE_PATH, pr.base_sha),
+    )
     try:
-        cfg = parse_config(gh.file_text(CONFIG_PATH, pr.base_sha), gh.file_text(GUIDANCE_PATH, pr.base_sha))
+        cfg = parse_config(config_text, guidance_text)
     except ConfigError as error:
         reason = f"{CONFIG_PATH} on the base branch is invalid: {error}"
-        return finish(skipped=reason, check=_skip(gh, pr, settings, reason, conclusion="failure",
-                                                  title="Invalid config"))
+        return finish(
+            skipped=reason,
+            check=await asyncio.to_thread(
+                _skip, gh, pr, settings, reason, conclusion="failure", title="Invalid config"
+            ),
+        )
 
     scope = decide_scope(pr, files, cfg.scope, manual=trigger.manual)
     if not scope.review:
-        return finish(skipped=scope.reason, check=_skip(gh, pr, settings, scope.reason, conclusion="neutral",
-                                                        title="Skipped"))
+        return finish(
+            skipped=scope.reason,
+            check=await asyncio.to_thread(_skip, gh, pr, settings, scope.reason, conclusion="neutral", title="Skipped"),
+        )
     reviewable = {f.path for f in scope.files}
 
-    budget = Budget(cfg.budget.max_usd_per_review if settings.billing == "api" else None)
-    client = model_factory(budget)
-    finder_result = await find(pr.url, cfg, settings.github_token)
-    if finder_result.prompt_tokens or finder_result.completion_tokens:
-        budget.charge("finder", finder_result.model or cfg.roles.finder, prompt_tokens=finder_result.prompt_tokens,
-                      completion_tokens=finder_result.completion_tokens, calls=finder_result.completed_passes,
-                      usd=finder_result.usd if finder_result.usd is not None else
-                      finder_cost_usd(cfg.roles.finder, finder_result.prompt_tokens,
-                                      finder_result.completion_tokens))
+    limit = cfg.budget.limit(trigger.budget_usd)
+    metered = backend.billing == "api"
+    cost = estimate(scope.finder_files, cfg, token_price_usd) if metered else None
+    if cost and cost.usd > limit:
+        reason = f"the review is estimated at ${cost.usd:.2f}, over the ${limit:.2f} budget"
+        if not settings.dry_run:
+            body = over_budget_comment(cost.usd, limit, cfg.budget.max_override_usd, mechanical=len(scope.mechanical))
+            await asyncio.to_thread(_post_over_budget, gh, pr, settings.bot_login, body)
+            await asyncio.to_thread(_dismiss_unreviewed_approval, gh, pr, settings)
+        check = await asyncio.to_thread(_skip, gh, pr, settings, reason, conclusion="neutral", title="Over budget")
+        return finish(skipped=reason, check=check)
 
+    budget = Budget(limit)
+    client = backend.model_factory(budget)
+    hidden = tuple(sorted({f.path for f in files} - {f.path for f in scope.finder_files}))
+    finder_result = await backend.finder(pr, cfg, hidden, gh, settings.github_token)
+    for charge in finder_result.charges:
+        budget.charge(
+            "finder",
+            charge.model,
+            prompt_tokens=charge.prompt_tokens,
+            completion_tokens=charge.completion_tokens,
+            usd=charge.usd,
+            billing=charge.billing,
+        )
+
+    context = ""
+    if cfg.explain.findings or cfg.explain.summary:
+        context = await asyncio.to_thread(PrDescription(gh.issue).context, pr)
     verified = await verify_all(
-        finder_result.candidates, model=cfg.roles.verifier, client=client,
-        read_file=lambda path: gh.file_text(path, pr.head_sha), reviewable=reviewable, guidance=cfg.guidance)
+        finder_result.candidates,
+        model=cfg.roles.verifier,
+        client=client,
+        read_file=lambda path: gh.file_text(path, pr.head_sha),
+        reviewable=reviewable,
+        guidance=cfg.guidance,
+        explain=cfg.explain.findings,
+        context=context,
+    )
     coverage = _coverage(finder_result, verified, reviewable)
 
-    reviews, comments = gh.reviews(pr.number), gh.review_comments(pr.number)
-    previous, dismissed = _earlier_fingerprints(gh, pr, reviews, comments, settings.bot_login)
-    earlier = _read_threads(gh, pr, comments, settings.bot_login)
+    reviews, comments = await asyncio.gather(
+        asyncio.to_thread(gh.reviews, pr.number), asyncio.to_thread(gh.review_comments, pr.number)
+    )
+    (previous, dismissed), earlier = await asyncio.gather(
+        asyncio.to_thread(_earlier_fingerprints, gh, pr, reviews, comments, settings.bot_login),
+        asyncio.to_thread(_read_threads, gh, pr, comments, settings.bot_login),
+    )
     coverage = replace(coverage, threads_unreadable=earlier is None)
     earlier = earlier or []
     dismissed |= {t.fingerprint for t in earlier if t.state == "resolved_by_person"}
@@ -442,32 +576,64 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
 
     refound = {f.fingerprint for f in result.carried}
     unchecked = [t for t in earlier if t.state in ("open", "resolved_ignored") and t.fingerprint not in refound]
-    rechecks = await _recheck(gh, pr, cfg, client, _threads_to_recheck(gh, pr.head_sha, unchecked))
+    due = await asyncio.to_thread(_threads_to_recheck, gh, pr.head_sha, unchecked)
+    rechecks = await _recheck(gh, pr, cfg, client, due)
     thread_plan = plan(earlier, refound, rechecks, pr.head_sha)
 
     changed_paths = [p for f in files for p in (f.path, f.previous_path) if p]
-    policy = evaluate_policy(pr, changed_paths, result, cfg.approval, settings.bot_login, coverage,
-                             {t.fingerprint: t.severity for t in thread_plan.still_open
-                              if cfg.review.rules_block or not t.rule},
-                             rules_block=cfg.review.rules_block)
+    policy = evaluate_policy(
+        pr,
+        changed_paths,
+        result,
+        cfg.approval,
+        settings.bot_login,
+        coverage,
+        {t.fingerprint: t.severity for t in thread_plan.still_open if cfg.review.rules_block or not t.rule},
+        rules_block=cfg.review.rules_block,
+    )
     prior = find_prior(reviews, settings.bot_login)
     reuse = None
     if settings.mode is Mode.ON and prior is not None and prior.state != "withdrawn":
         reuse = await _reuse_outcome(gh, pr, prior, cfg, client, policy.passed)
     action = decide(settings.mode, policy, prior, reuse)
 
-    findings = Findings(result, coverage, {f.path: patch_lines(f.patch) for f in scope.files}, len(scope.files),
-                        thread_plan, pr_url=pr.url)
+    findings = Findings(
+        result,
+        coverage,
+        {f.path: patch_lines(f.patch) for f in scope.files},
+        len(scope.files),
+        thread_plan,
+        pr_url=pr.url,
+        mechanical=len(scope.mechanical),
+        unpriced=tuple(sorted({*(cost.unpriced if cost else ()), *budget.unpriced})),
+    )
+    if cfg.explain.summary and not coverage.no_pass_completed:
+        summary = await summarize(
+            client,
+            cfg.roles.summarizer,
+            context=context,
+            files=scope.files,
+            findings=result.inline + result.summary,
+        )
+        findings = replace(findings, summary=summary, summary_failed=summary is None)
     check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
     if settings.dry_run:
         findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
         rendered, event = _render(findings, action, prior, pr)
     else:
-        findings = replace(findings, resolved=_apply_threads(gh, pr, thread_plan))
-        rendered, event, action = _publish(gh, pr, findings, action, prior, check)
-        _hide_older(gh, reviews, comments, findings.resolved, settings.bot_login)
-    return finish(review=rendered, event=event, action=action, check=check, budget=budget, findings=findings,
-                  candidates=len(finder_result.candidates), verified=verified)
+        findings = replace(findings, resolved=await asyncio.to_thread(_apply_threads, gh, pr, thread_plan))
+        rendered, event, action = await asyncio.to_thread(_publish, gh, pr, findings, action, prior, check)
+        await asyncio.to_thread(_hide_older, gh, reviews, comments, findings.resolved, settings.bot_login)
+    return finish(
+        review=rendered,
+        event=event,
+        action=action,
+        check=check,
+        budget=budget,
+        findings=findings,
+        candidates=len(finder_result.candidates),
+        verified=verified,
+    )
 
 
 def _approval_event(action: Action, prior: PriorApproval | None, pr: PullRequestFacts) -> tuple[str, str | None]:
@@ -479,19 +645,36 @@ def _approval_event(action: Action, prior: PriorApproval | None, pr: PullRequest
     return "COMMENT", None
 
 
-def _render(findings: Findings, action: Action, prior: PriorApproval | None,
-            pr: PullRequestFacts) -> tuple[RenderedReview, str]:
+def _render(
+    findings: Findings, action: Action, prior: PriorApproval | None, pr: PullRequestFacts
+) -> tuple[RenderedReview, str]:
     event, approval_sha = _approval_event(action, prior, pr)
-    rendered = render_review(findings.triage, action, findings.coverage, files_reviewed=findings.files_reviewed,
-                             visible=findings.visible, approval_sha=approval_sha,
-                             threads_resolved=findings.threads_resolved,
-                             threads_unresolved=findings.plan.fixed - findings.threads_resolved,
-                             earlier_open=findings.earlier_open)
+    rendered = render_review(
+        findings.triage,
+        action,
+        findings.coverage,
+        files_reviewed=findings.files_reviewed,
+        visible=findings.visible,
+        approval_sha=approval_sha,
+        threads_resolved=findings.threads_resolved,
+        threads_unresolved=findings.plan.fixed - findings.threads_resolved,
+        earlier_open=findings.earlier_open,
+        mechanical=findings.mechanical,
+        unpriced=findings.unpriced,
+        summary=findings.summary,
+        summary_failed=findings.summary_failed,
+    )
     return rendered, event
 
 
-def _publish(gh: GitHubApi, pr: PullRequestFacts, findings: Findings, action: Action, prior: PriorApproval | None,
-             check: CheckOutput) -> tuple[RenderedReview, str, Action]:
+def _publish(
+    gh: GitHubApi,
+    pr: PullRequestFacts,
+    findings: Findings,
+    action: Action,
+    prior: PriorApproval | None,
+    check: CheckOutput,
+) -> tuple[RenderedReview, str, Action]:
     """Post the review and the check. Returns what was posted, and the action that actually happened."""
     if isinstance(action, Dismiss) and prior is not None and prior.state == "approved":
         try:
@@ -501,8 +684,13 @@ def _publish(gh: GitHubApi, pr: PullRequestFacts, findings: Findings, action: Ac
 
     def post(current: Action) -> tuple[RenderedReview, str]:
         rendered, event = _render(findings, current, prior, pr)
-        gh.create_review(pr.number, commit_id=pr.head_sha, body=rendered.body, event=event,
-                         comments=[c.as_api() for c in rendered.comments])
+        gh.create_review(
+            pr.number,
+            commit_id=pr.head_sha,
+            body=rendered.body,
+            event=event,
+            comments=[c.as_api() for c in rendered.comments],
+        )
         return rendered, event
 
     try:

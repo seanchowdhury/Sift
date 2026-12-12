@@ -4,20 +4,22 @@
 # Approval mode is not set here. An admin sets the SIFT_APPROVALS Actions variable (off, observe or on).
 version: 1
 
-# Models, as LiteLLM ids: <provider>/<model-id>. Anthropic and Gemini are the supported v1 providers.
+# Models, as LiteLLM ids: <provider>/<model-id>. Anthropic, Gemini and OpenAI are the supported providers.
 # These ids are examples; use any model your keys can call.
 roles:
   # Finds candidate issues (runs PR-Agent).
   finder: anthropic/claude-sonnet-5-5
   # Checks each candidate against the real code. A different vendor from the finder avoids shared blind spots.
   verifier: gemini/gemini-3.8-flash
-  # Classifies a new push when deciding whether an earlier approval still holds.
+  # Writes the plain-English PR summary, and classifies a new push when deciding whether an earlier
+  # approval still holds.
   summarizer: gemini/gemini-3.8-flash
 
 review:
   # quick: one finder pass. standard: two passes. deep: one pass per lens.
   level: standard
-  # Findings posted as inline comments. The rest go into a collapsed list in the review body.
+  # Findings posted as inline comments. Major and blocker findings always post inline, even past this cap.
+  # Minor and nit findings fill the slots they leave. The rest go into a collapsed list in the review body.
   max_inline_findings: 5
   # Findings below this severity never post inline. One of: blocker, major, minor, nit.
   min_severity: minor
@@ -64,6 +66,18 @@ budget:
   # Hard cap on model spend for one review, finder included. When it runs out the review is
   # marked incomplete and cannot approve.
   max_usd_per_review: 1.0
+  # Sift estimates a review's cost before it starts. Over the cap, it posts a comment instead of
+  # reviewing, and someone with write access can comment `/sift review --budget 4` to allow more
+  # for that one run. This is the most such a comment can allow.
+  max_override_usd: 10.0
+
+explain:
+  # Lead each finding with a plain-English version: what is wrong, what would happen, and why it matters.
+  # The technical detail moves into a collapsed section. The verifier writes it in the call it already makes.
+  findings: true
+  # Start the review with what the PR does and why, in plain English. One call to the summarizer model.
+  # Both use the PR description and the issues it links ("Fixes #12") as context.
+  summary: true
 
 check:
   # The `sift` check fails when a finding at this severity or above survived. Use `never` to never fail.

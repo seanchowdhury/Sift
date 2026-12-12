@@ -118,10 +118,18 @@ def earlier_thread(raw: Mapping, state: ThreadState) -> EarlierThread | None:
     current, original = raw.get("line"), raw.get("originalLine")
     line = (original if raw.get("isOutdated") else current) or current or original or 1
     return EarlierThread(
-        thread_id=raw["id"], comment_id=comment["databaseId"], fingerprint=found.group(1), severity=severity,
+        thread_id=raw["id"],
+        comment_id=comment["databaseId"],
+        fingerprint=found.group(1),
+        severity=severity,
         rule=bool(badge and badge.group(2)),
-        path=raw["path"], line=line, commit=(comment.get("originalCommit") or {}).get("oid") or "",
-        finding_text=_HIDDEN.sub("", body).strip(), diff_hunk=comment.get("diffHunk") or "", state=state)
+        path=raw["path"],
+        line=line,
+        commit=(comment.get("originalCommit") or {}).get("oid") or "",
+        finding_text=_HIDDEN.sub("", body).strip(),
+        diff_hunk=comment.get("diffHunk") or "",
+        state=state,
+    )
 
 
 def diff_files(diff: str) -> tuple[tuple[str, str], ...]:
@@ -135,12 +143,14 @@ def build_prompt(thread: EarlierThread, file_text: str) -> str:
         shown = numbered_window(file_text, 1, len(lines), 0)
     else:
         shown = numbered_window(file_text, thread.line, thread.line, WINDOW_LINES)
-    return "\n\n".join([
-        f"File: {thread.path}",
-        f"Earlier finding, made near line {thread.line}:\n{thread.finding_text}",
-        f"The code as it was when the finding was made:\n{thread.diff_hunk}",
-        "The current file (line numbers on the left, from the PR head):\n" + shown,
-    ])
+    return "\n\n".join(
+        [
+            f"File: {thread.path}",
+            f"Earlier finding, made near line {thread.line}:\n{thread.finding_text}",
+            f"The code as it was when the finding was made:\n{thread.diff_hunk}",
+            "The current file (line numbers on the left, from the PR head):\n" + shown,
+        ]
+    )
 
 
 def parse_recheck(answer: Mapping, file_text: str) -> Recheck:
@@ -168,8 +178,9 @@ def _reply(text: str) -> str:
     return clean(" ".join(text.split()))
 
 
-def plan(threads: Collection[EarlierThread], refound: Collection[str], rechecks: Mapping[str, Recheck],
-         head_sha: str) -> ThreadPlan:
+def plan(
+    threads: Collection[EarlierThread], refound: Collection[str], rechecks: Mapping[str, Recheck], head_sha: str
+) -> ThreadPlan:
     """`refound` holds the fingerprints the finder raised again this run, `rechecks` the answers by thread id.
 
     A thread with no recheck stays open: not asking is never a reason to resolve.
@@ -192,6 +203,7 @@ def plan(threads: Collection[EarlierThread], refound: Collection[str], rechecks:
                     still_open.append(thread)
                 elif thread.state == "open":
                     reason = " ".join(result.reason.split())[:MAX_REPLY_REASON]
-                    actions.append(Resolve(thread, _reply(f"Fixed as of {sha}: {reason}" if reason
-                                                          else f"Fixed as of {sha}.")))
+                    actions.append(
+                        Resolve(thread, _reply(f"Fixed as of {sha}: {reason}" if reason else f"Fixed as of {sha}."))
+                    )
     return ThreadPlan(tuple(actions), tuple(still_open), sum(isinstance(a, Resolve) for a in actions))

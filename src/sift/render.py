@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from sift.approval import (
     approval_marker,
     withdrawn_marker,
 )
-from sift.domain import Coverage, Finding, Severity, Span, Triage
+from sift.domain import Coverage, Finding, PrSummary, Severity, Span, Triage
 from sift.triage import fingerprint_marker
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -86,17 +87,49 @@ def _title(finding: Finding) -> str:
     return title.replace(RULE_LABEL, "Rule\\:", 1) if title.startswith(RULE_LABEL) else title
 
 
-def finding_text(finding: Finding, *, dismissible: bool) -> str:
+def _technical(finding: Finding) -> str:
     candidate = finding.candidate
-    parts = [f"**{_badge(finding.severity)}** · {_title(finding)}", clean(candidate.body)]
+    parts = [clean(candidate.body)]
     if candidate.suggestion:
         fence = _fence(candidate.suggestion)
-        parts.append(f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
-                     f"\n{fence}\n</details>")
+        parts.append(f"Suggested change:\n\n{fence}\n{clean(candidate.suggestion)}\n{fence}")
+    return "\n\n".join(parts)
+
+
+def finding_text(finding: Finding, *, dismissible: bool) -> str:
+    """With an explanation, the plain version leads and the technical detail folds away. Without one (explain off,
+    or the verifier gave none), the technical text shows as before, with the suggestion folded."""
+    candidate = finding.candidate
+    parts = [f"**{_badge(finding.severity)}** · {_title(finding)}"]
+    plain = finding.confirmed.explanation
+    if plain:
+        parts += [
+            clean(plain.problem),
+            f"**What could happen:** {clean(plain.scenario)}",
+            f"**Why it matters:** {clean(plain.impact)}",
+            f"<details><summary>Technical detail</summary>\n\n{_technical(finding)}\n</details>",
+        ]
+    else:
+        parts.append(clean(candidate.body))
+        if candidate.suggestion:
+            fence = _fence(candidate.suggestion)
+            parts.append(
+                f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
+                f"\n{fence}\n</details>"
+            )
     found_by = ", ".join((candidate.lens, *finding.also_found_by))
     hint = " React with 👎 to dismiss this finding." if dismissible else ""
     parts.append(f"<sub>Found by: {found_by}.{hint}</sub>")
     return "\n\n".join(parts)
+
+
+def summary_text(summary: PrSummary) -> str:
+    lines = [f"**What this PR does:** {clean(summary.does)}"]
+    if summary.why:
+        lines.append(f"**Why:** {clean(summary.why)}")
+    if summary.look:
+        lines.append(f"**Where to look:** {clean(summary.look)}")
+    return "\n\n".join(lines)
 
 
 def inline_comment(finding: Finding, visible: frozenset[int]) -> InlineComment | None:
@@ -104,8 +137,12 @@ def inline_comment(finding: Finding, visible: frozenset[int]) -> InlineComment |
     if placed is None:
         return None
     line, start = placed
-    return InlineComment(finding.span.path, line, start,
-                         finding_text(finding, dismissible=True) + "\n" + fingerprint_marker(finding.fingerprint))
+    return InlineComment(
+        finding.span.path,
+        line,
+        start,
+        finding_text(finding, dismissible=True) + "\n" + fingerprint_marker(finding.fingerprint),
+    )
 
 
 @dataclass(frozen=True)
@@ -140,15 +177,30 @@ def one_line(finding: Finding) -> str:
     return f"- **{_badge(finding.severity)}** `{finding.span}` · {_title(finding)}"
 
 
-def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,
-                  visible: Mapping[str, frozenset[int]], approval_sha: str | None = None,
-                  threads_resolved: int = 0, threads_unresolved: int = 0,
-                  earlier_open: Sequence[str] = ()) -> RenderedReview:
+def render_review(
+    triage: Triage,
+    action: Action,
+    coverage: Coverage,
+    *,
+    files_reviewed: int,
+    visible: Mapping[str, frozenset[int]],
+    approval_sha: str | None = None,
+    threads_resolved: int = 0,
+    threads_unresolved: int = 0,
+    earlier_open: Sequence[str] = (),
+    mechanical: int = 0,
+    unpriced: Sequence[str] = (),
+    summary: PrSummary | None = None,
+    summary_failed: bool = False,
+) -> RenderedReview:
     """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
 
     `threads_resolved` counts fixed threads Sift resolved, `threads_unresolved` fixed ones it could not resolve, and
     `earlier_open` holds one markdown line per earlier finding that still counts, so this review shows the whole
-    current state and Sift can hide its older reviews.
+    current state and Sift can hide its older reviews. `mechanical` counts files left out because they were only
+    renamed or changed only in whitespace. `unpriced` names models with no known price, whose cost neither the
+    estimate nor the budget counted. `summary` is the plain-English account of the PR that
+    opens the review, and `summary_failed` says the summarizer gave none.
     """
     comments: list[InlineComment] = []
     outside: list[Finding] = []
@@ -167,19 +219,28 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
     elif triage.summary or triage.carried or earlier_open:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing new worth a comment."
     elif not coverage.complete:
-        headline = (f"Sift reviewed {files_reviewed} file(s) but could not finish, "
-                    "so no findings does not mean the PR is clean.")
+        headline = (
+            f"Sift reviewed {files_reviewed} file(s) but could not finish, "
+            "so no findings does not mean the PR is clean."
+        )
     else:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing worth a comment."
-    sections = [headline]
+    sections = [summary_text(summary), headline] if summary else [headline]
 
     if outside:
-        sections.append("**Findings on lines outside the diff**\n\n" + "\n\n".join(
-            f"`{f.span}`\n\n{finding_text(f, dismissible=False)}\n{fingerprint_marker(f.fingerprint)}"
-            for f in outside))
+        sections.append(
+            "**Findings on lines outside the diff**\n\n"
+            + "\n\n".join(
+                f"`{f.span}`\n\n{finding_text(f, dismissible=False)}\n{fingerprint_marker(f.fingerprint)}"
+                for f in outside
+            )
+        )
     if triage.summary:
-        sections.append(f"<details><summary>{len(triage.summary)} more finding(s) not posted inline</summary>\n\n"
-                        + "\n".join(one_line(f) for f in triage.summary) + "\n\n</details>")
+        sections.append(
+            f"<details><summary>{len(triage.summary)} more finding(s) not posted inline</summary>\n\n"
+            + "\n".join(one_line(f) for f in triage.summary)
+            + "\n\n</details>"
+        )
     open_now = [one_line(f) for f in triage.inline] + list(earlier_open)
     if open_now:
         parts = [f"**{len(open_now)} open finding(s) to address**"]
@@ -198,18 +259,55 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
     if threads_resolved:
         notes.append(f"{threads_resolved} earlier finding(s) fixed and resolved")
     if threads_unresolved:
-        notes.append(f"{threads_unresolved} earlier finding(s) fixed, but Sift could not resolve their threads "
-                     "(the token needs `contents: write`)")
+        notes.append(
+            f"{threads_unresolved} earlier finding(s) fixed, but Sift could not resolve their threads "
+            "(the token needs `contents: write`)"
+        )
     if triage.dismissed:
         notes.append(f"{triage.dismissed} dismissed")
     if triage.rejected:
         notes.append(f"{triage.rejected} rejected on verification")
+    if mechanical:
+        notes.append(f"{mechanical} file(s) left out: renamed or changed only in whitespace")
+    if summary_failed:
+        notes.append("the plain-English PR summary could not be written (see the workflow logs)")
+    if unpriced:
+        its = "its" if len(unpriced) == 1 else "their"
+        notes.append(f"no price known for {', '.join(unpriced)}, so {its} cost was not counted against the budget")
     if notes:
         sections.append("<sub>" + " · ".join(notes) + "</sub>")
     marker = _marker_for(action, approval_sha)
     if marker:
         sections.append(marker)
     return RenderedReview(body="\n\n".join(sections), comments=tuple(comments))
+
+
+OVER_BUDGET_MARKER = "<!-- sift:over-budget -->"
+OVERRIDE_HEADROOM = 1.25  # the estimate is within 30% on past runs; suggest a budget a little above it
+
+
+def over_budget_comment(estimate_usd: float, limit_usd: float, max_override_usd: float, *, mechanical: int) -> str:
+    """The PR comment for a review Sift did not start because its estimate is over the budget."""
+    parts = [
+        f"Sift did not review this PR. It estimates the review at about **${estimate_usd:.2f}**, "
+        f"over the **${limit_usd:.2f}** this run may spend."
+    ]
+    if mechanical:
+        parts.append(
+            f"That already leaves out {mechanical} file(s) that were only renamed or changed only in whitespace."
+        )
+    suggested = min(math.ceil(estimate_usd * OVERRIDE_HEADROOM), max_override_usd)
+    if estimate_usd <= max_override_usd:
+        command = f"/sift review --budget {suggested:g}"
+        parts.append(f"Someone with write access can run it anyway with this comment:\n\n```\n{command}\n```")
+        parts.append(f"<sub>A comment can allow up to ${max_override_usd:.2f} (`budget.max_override_usd`).</sub>")
+    else:
+        parts.append(
+            f"That is more than a comment can allow (${max_override_usd:.2f}, `budget.max_override_usd` in "
+            "`.sift.yml` on the base branch). Split the PR, or raise that limit."
+        )
+    parts.append(OVER_BUDGET_MARKER)
+    return "\n\n".join(parts)
 
 
 CheckConclusion = Literal["success", "neutral", "failure"]
@@ -222,8 +320,9 @@ class CheckOutput:
     summary: str
 
 
-def check_output(triage: Triage, fail_on: Severity | None, coverage: Coverage, *,
-                 rules_block: bool = False) -> CheckOutput:
+def check_output(
+    triage: Triage, fail_on: Severity | None, coverage: Coverage, *, rules_block: bool = False
+) -> CheckOutput:
     survivors = triage.survivors
     if fail_on is not None and any(f.blocks(rules_block) and f.severity >= fail_on for f in survivors):
         conclusion: CheckConclusion = "failure"

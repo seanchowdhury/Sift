@@ -6,21 +6,19 @@
   "stop_reason": "tool_use",
   "terminal_reason": "completed",
   "total_cost_usd": 0.00106119,
-  "result": "{\"review\": {\"key_issues_to_review\": [{\"relevant_file\": \"CHECKOUT/app/db.py\", \"start_line\": 41, \"end_line\": 43, \"issue_header\": \"SQL injection\", \"issue_content\": \"The query is built with an f-string from request data.\", \"confidence\": 8, \"improved_code\": \"cursor.execute(\\\"select * from t where id=%s\\\", (uid,))\"}]}}",
+  "result": "{\"issues\": [{\"relevant_file\": \"CHECKOUT/app/db.py\", \"start_line\": 41, \"end_line\": 43, \"issue_header\": \"SQL injection\", \"issue_content\": \"The query is built with an f-string from request data.\", \"confidence\": 8, \"improved_code\": \"cursor.execute(\\\"select * from t where id=%s\\\", (uid,))\"}]}",
   "structured_output": {
-    "review": {
-      "key_issues_to_review": [
-        {
-          "relevant_file": "CHECKOUT/app/db.py",
-          "start_line": 41,
-          "end_line": 43,
-          "issue_header": "SQL injection",
-          "issue_content": "The query is built with an f-string from request data.",
-          "confidence": 8,
-          "improved_code": "cursor.execute(\"select * from t where id=%s\", (uid,))"
-        }
-      ]
-    }
+    "issues": [
+      {
+        "relevant_file": "CHECKOUT/app/db.py",
+        "start_line": 41,
+        "end_line": 43,
+        "issue_header": "SQL injection",
+        "issue_content": "The query is built with an f-string from request data.",
+        "confidence": 8,
+        "improved_code": "cursor.execute(\"select * from t where id=%s\", (uid,))"
+      }
+    ]
   },
   "usage": {
     "input_tokens": 4,

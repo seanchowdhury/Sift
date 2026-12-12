@@ -1,6 +1,6 @@
 # Role mappings the benchmark compares. Model ids are LiteLLM ids, as in .sift.yml.
-# Run a subset with `--only <name>`; the Gemini mappings need GEMINI_API_KEY.
-budget_usd_per_review: 2.0
+# Run a subset with `--only <name>`. The Gemini mappings need GEMINI_API_KEY, the OpenAI ones OPENAI_API_KEY.
+budget_usd_per_review: 1.0
 
 mappings:
   # This repository's own .sift.yml.
@@ -16,6 +16,10 @@ mappings:
     finder: anthropic/claude-sonnet-5-5
     verifier: anthropic/claude-haiku-5-5
     summarizer: anthropic/claude-haiku-5-5
+  opus-sonnet:
+    finder: anthropic/claude-opus-5-5
+    verifier: anthropic/claude-sonnet-5-5
+    summarizer: anthropic/claude-haiku-5-5
   haiku-sonnet:
     finder: anthropic/claude-haiku-5-5
     verifier: anthropic/claude-sonnet-5-5
@@ -25,3 +29,43 @@ mappings:
     finder: anthropic/claude-sonnet-5-5
     verifier: gemini/gemini-3.8-flash
     summarizer: gemini/gemini-3.8-flash
+  # Gemini's strongest model as the finder, with the best verifier so far.
+  carbon-opus:
+    finder: gemini/gemini-4-carbon
+    verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  # Gemini's strongest model as the verifier, behind the usual finder.
+  sonnet-carbon:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: gemini/gemini-4-carbon
+    summarizer: gemini/gemini-3.8-flash
+  # All Gemini Flash: the budget option.
+  flash-flash:
+    finder: gemini/gemini-3.8-flash
+    verifier: gemini/gemini-3.8-flash
+    summarizer: gemini/gemini-3.8-flash
+  # OpenAI's flagship as the finder, with the best verifier so far.
+  astra-opus:
+    finder: openai/gpt-6.3-astra
+    verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  # OpenAI's flagship as the finder, with a cheaper verifier.
+  astra-sonnet:
+    finder: openai/gpt-6.3-astra
+    verifier: anthropic/claude-sonnet-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  # OpenAI's flagship as the verifier, behind the usual finder.
+  sonnet-astra:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: openai/gpt-6.3-astra
+    summarizer: openai/gpt-6-luna
+  # All OpenAI at Sonnet's price.
+  sol-sol:
+    finder: openai/gpt-6.2-sol
+    verifier: openai/gpt-6.2-sol
+    summarizer: openai/gpt-6-luna
+  # All OpenAI Luna: the budget option.
+  luna-luna:
+    finder: openai/gpt-6-luna
+    verifier: openai/gpt-6-luna
+    summarizer: openai/gpt-6-luna

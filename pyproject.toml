@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "respx", "ruff"]
+dev = ["pytest", "respx", "ruff==0.17.7", "mypy==2.4.1", "types-PyYAML"]
 
 [project.scripts]
 sift = "sift.__main__:main"
@@ -31,6 +31,16 @@ pythonpath = ["src", "."]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+# The sketches in docs are compact on purpose. Format only real code.
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.ruff.lint.per-file-ignores]
+# The fake PR-Agent runners in tests write their JSON output file directly, as the real subprocess would.
+"tests/test_finder.py" = ["ASYNC240"]
+
+[tool.mypy]
+files = ["src", "benchmark", "tests"]
+python_version = "3.12"

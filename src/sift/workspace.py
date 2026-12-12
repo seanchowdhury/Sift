@@ -40,14 +40,14 @@ def git_env(token: str, base: Mapping[str, str]) -> dict[str, str]:
 
 
 @contextmanager
-def checkout(repository: str, sha: str, token: str, *, git: GitRunner = run_git,
-             base_env: Mapping[str, str] | None = None) -> Iterator[Path]:
+def checkout(
+    repository: str, sha: str, token: str, *, git: GitRunner = run_git, base_env: Mapping[str, str] | None = None
+) -> Iterator[Path]:
     """Check out `sha` of github.com/<repository> into a temp dir, detached, and delete it afterwards."""
     env = git_env(token, os.environ if base_env is None else base_env)
     with tempfile.TemporaryDirectory(prefix="sift-checkout-") as tmp:
         root = Path(tmp)
         git(["git", "init", "-q"], root, env)
-        git(["git", "fetch", "-q", "--depth", "1", "--no-tags", f"https://github.com/{repository}.git", sha],
-            root, env)
+        git(["git", "fetch", "-q", "--depth", "1", "--no-tags", f"https://github.com/{repository}.git", sha], root, env)
         git(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], root, env)
         yield root

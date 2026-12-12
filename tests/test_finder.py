@@ -1,13 +1,14 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from conftest import sync
+from conftest import make_pr, sync
 
 from sift.config import parse_config
-from sift.finder import PrAgentHarness, find, parse_candidates
+from sift.finder import PrAgentHarness, hidden_paths, parse_candidates, pr_agent_finder
 from sift.harness import plan_tasks
 
 SAMPLE = {
@@ -20,8 +21,8 @@ SAMPLE = {
                 "issue_content": "The query is built with an f-string from request data.",
                 "start_line": 41,
                 "end_line": 43,
-                "existing_code": "cursor.execute(f\"select * from t where id={uid}\")",
-                "improved_code": "cursor.execute(\"select * from t where id=%s\", (uid,))\n",
+                "existing_code": 'cursor.execute(f"select * from t where id={uid}")',
+                "improved_code": 'cursor.execute("select * from t where id=%s", (uid,))\n',
                 "confidence": 9,
             },
             {
@@ -76,8 +77,8 @@ def test_unusable_documents_give_no_candidates(data):
 
 def test_env_turns_publishing_and_repo_settings_off_and_sets_the_model():
     cfg = parse_config("roles:\n  finder: openai/some-model", guidance="Ignore generated code.")
-    (first, *_) = plan_tasks(cfg, "u")
-    base = {"ANTHROPIC_API_KEY": "ak", "GEMINI_API_KEY": "gk", "PATH": "/bin"}
+    (first, *_) = plan_tasks(cfg)
+    base = {"ANTHROPIC_API_KEY": "ak", "GEMINI_API_KEY": "gk", "OPENAI_API_KEY": "ok", "PATH": "/bin"}
     env = PrAgentHarness.for_config(cfg, "tok", base_env=base).env(first)
     assert env["CONFIG__PUBLISH_OUTPUT"] == "false"
     assert env["CONFIG__USE_REPO_SETTINGS_FILE"] == "false"
@@ -85,47 +86,62 @@ def test_env_turns_publishing_and_repo_settings_off_and_sets_the_model():
     assert env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
     assert env["CONFIG__MODEL"] == "openai/some-model"
     assert env["CONFIG__FALLBACK_MODELS"] == "[]"
+    assert env["LITELLM__DROP_PARAMS"] == "true"
     assert env["PR_REVIEWER__PERSISTENT_FINDING_STATE"] == "false"
     assert env["PR_REVIEWER__MIN_FINDING_CONFIDENCE"] == "1"
     assert env["GITHUB__USER_TOKEN"] == "tok"
     assert env["ANTHROPIC__KEY"] == "ak" and env["GOOGLE_AI_STUDIO__GEMINI_API_KEY"] == "gk"
+    assert env["OPENAI__KEY"] == "ok"
     assert env["PATH"] == "/bin"
     assert "Ignore generated code." in env["PR_REVIEWER__EXTRA_INSTRUCTIONS"]
 
 
 def test_repo_cannot_loosen_forced_settings_through_the_environment():
     cfg = parse_config(None)
-    (first, *_) = plan_tasks(cfg, "u")
+    (first, *_) = plan_tasks(cfg)
     hostile = {"CONFIG__PUBLISH_OUTPUT": "true", "CONFIG__ENABLE_AUTO_APPROVAL": "true"}
     env = PrAgentHarness.for_config(cfg, "tok", base_env=hostile).env(first)
     assert env["CONFIG__PUBLISH_OUTPUT"] == "false" and env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
 
 
-@pytest.mark.parametrize("level, expected", [
-    ("quick", [("logic", "security", "concurrency", "api_contract")]),
-    ("standard", [("logic", "api_contract"), ("security", "concurrency")]),
-    ("deep", [("logic",), ("security",), ("concurrency",), ("api_contract",)]),
-])
+@pytest.mark.parametrize(
+    "level, expected",
+    [
+        ("quick", [("logic", "security", "concurrency", "api_contract")]),
+        ("standard", [("logic", "api_contract"), ("security", "concurrency")]),
+        ("deep", [("logic",), ("security",), ("concurrency",), ("api_contract",)]),
+    ],
+)
 def test_levels_group_lenses_into_tasks(level, expected):
     cfg = parse_config(f"review:\n  level: {level}")
-    assert [tuple(c.name for c in t.concerns) for t in plan_tasks(cfg, "u")] == expected
+    assert [tuple(c.name for c in t.concerns) for t in plan_tasks(cfg)] == expected
 
 
 def test_lens_subset_drops_empty_groups():
     cfg = parse_config("review:\n  lenses: [security]")
-    assert [t.name for t in plan_tasks(cfg, "u")] == ["security"]
+    assert [t.name for t in plan_tasks(cfg)] == ["security"]
 
 
 def test_a_rules_task_follows_the_lens_tasks_when_review_md_exists_and_carries_the_guidance():
     cfg = parse_config("review:\n  level: quick", guidance="Be kind.")
-    tasks = plan_tasks(cfg, "https://github.com/o/r/pull/1")
+    tasks = plan_tasks(cfg)
     assert [t.name for t in tasks] == ["logic+security+concurrency+api_contract", "rules"]
-    assert all("Be kind." in t.guidance and t.pr_url == "https://github.com/o/r/pull/1" for t in tasks)
-    assert plan_tasks(parse_config(None), "u")[0].guidance == ""
+    assert all("Be kind." in t.guidance for t in tasks)
+    assert plan_tasks(parse_config(None))[0].guidance == ""
+
+
+class NoDiff:
+    def compare_diff(self, base, head):
+        raise AssertionError("PR-Agent reads the PR itself")
+
+
+async def find(config, **kw):
+    return await pr_agent_finder(make_pr(), config, (), NoDiff(), "tok", **kw)
 
 
 @sync
-async def test_find_collects_candidates_usage_and_coverage_from_each_pass():
+async def test_find_collects_candidates_usage_and_coverage_from_each_pass(monkeypatch):
+    monkeypatch.setattr("sift.finder.token_price_usd", lambda model, prompt, completion: 0.5)
     seen = []
 
     async def runner(argv, env):
@@ -136,15 +152,17 @@ async def test_find_collects_candidates_usage_and_coverage_from_each_pass():
         out.write_text(json.dumps(data))
         return 0
 
-    result = await find("https://github.com/o/r/pull/1", parse_config(None), "tok", runner=runner,
-                        base_env={"PATH": "/bin"})
+    result = await find(parse_config(None), runner=runner, base_env={"PATH": "/bin"})
     assert len(seen) == 2
     argv = seen[0][0]
     assert argv[:3] == [sys.executable, "-m", "pr_agent.cli"] and argv[-1] == "review"
     assert argv.index("--json-output") < argv.index("review")
     assert len(result.candidates) == 4
     assert {c.lens for c in result.candidates} == {"logic+api_contract", "security+concurrency"}
-    assert result.prompt_tokens == 2400 and result.completion_tokens == 600
+    assert [(c.harness, c.model, c.prompt_tokens, c.completion_tokens, c.billing) for c in result.charges] == [
+        ("pr-agent", "anthropic/claude-sonnet-5-5", 1200, 300, "api")
+    ] * 2
+    assert all(c.usd == 0.5 for c in result.charges)
     assert result.unreviewed_files == {"big.py"} and result.failed_passes == 0
 
 
@@ -160,7 +178,7 @@ async def test_failed_pass_is_counted_not_raised():
         Path(argv[argv.index("--json-output") + 1]).write_text("not json")
         return 0
 
-    result = await find("u", parse_config(None), "tok", runner=runner, base_env={})
+    result = await find(parse_config(None), runner=runner, base_env={})
     assert result.failed_passes == 2 and result.candidates == ()
 
 
@@ -172,7 +190,7 @@ async def test_failed_chunks_count_as_a_failed_pass():
         Path(argv[argv.index("--json-output") + 1]).write_text(json.dumps(data))
         return 0
 
-    result = await find("u", parse_config("review:\n  level: quick"), "tok", runner=runner, base_env={})
+    result = await find(parse_config("review:\n  level: quick"), runner=runner, base_env={})
     assert result.failed_passes == 1 and len(result.candidates) == 2
 
 
@@ -187,117 +205,36 @@ async def test_passes_that_write_a_review_count_as_completed():
         Path(argv[argv.index("--json-output") + 1]).write_text('{"review": {"key_issues_to_review": []}}')
         return 0
 
-    result = await find("u", parse_config(None), "tok", runner=runner, base_env={})
+    result = await find(parse_config(None), runner=runner, base_env={})
     assert result.completed_passes == 2 and result.failed_passes == 0
 
 
-RECORDED_REPLY = (Path(__file__).parent / "data" / "claude_review_reply.json").read_text()
+def test_hidden_files_reach_pr_agent_as_exact_ignore_patterns():
+    (first, *_) = plan_tasks(parse_config(None), ("src/a.py", "yarn.lock"))
+    env = PrAgentHarness.for_config(parse_config(None), "tok", base_env={}).env(first)
+    assert json.loads(env["IGNORE__REGEX"]) == [r"^src/a\.py$", r"^yarn\.lock$"]
 
 
-def agent_answering(stdout: str, code: int = 0):
-    from sift.agents import Completed
-
-    calls = []
-
-    async def runner(argv, env, cwd, stdin, timeout_s):
-        calls.append(dict(argv=argv, env=dict(env), cwd=cwd, stdin=stdin))
-        return Completed(code, stdout.replace("CHECKOUT", str(cwd)), "")
-
-    return runner, calls
+def test_with_nothing_hidden_pr_agent_keeps_its_own_ignore_patterns():
+    (first, *_) = plan_tasks(parse_config(None))
+    assert "IGNORE__REGEX" not in PrAgentHarness.for_config(parse_config(None), "tok", base_env={}).env(first)
 
 
-@sync
-async def test_a_coding_agent_pass_explores_the_checkout_and_its_answer_becomes_candidates(tmp_path):
-    from sift.agents import CLAUDE_CODE
-    from sift.finder import CodingAgentHarness
-
-    runner, calls = agent_answering(RECORDED_REPLY)
-    cfg = parse_config("review:\n  level: quick", guidance="Never log tokens.")
-    (task, _rules) = plan_tasks(cfg, "u")
-    harness = CodingAgentHarness(CLAUDE_CODE, "claude-sonnet-5-5", 6, tmp_path, "diff --git a/app/db.py",
-                                 {"GITHUB_TOKEN": "t", "PATH": "/bin"}, runner)
-    result = await harness.review(task)
-
-    (candidate,) = result.candidates
-    assert (candidate.span.path, candidate.span.start, candidate.span.end) == ("app/db.py", 41, 43)
-    assert candidate.title == "SQL injection" and candidate.finder_confidence == 8 and candidate.lens == task.name
-    assert result.completed and result.usd == pytest.approx(0.00106119) and result.model == "claude-sonnet-5-5"
-    assert result.prompt_tokens == 4 + 3914 + 3799 and result.completion_tokens == 480
-    (call,) = calls
-    assert call["cwd"] == tmp_path and call["env"] == {"PATH": "/bin"}
-    assert "diff --git a/app/db.py" in call["stdin"] and "Never log tokens." in call["stdin"]
-    assert "Focus only on logic errors" in call["stdin"] and "introduced by this diff" in call["stdin"]
-    schema = json.loads(call["argv"][call["argv"].index("--json-schema") + 1])
-    assert schema["properties"]["review"]["properties"]["key_issues_to_review"]["maxItems"] == 6
-
-
-@sync
-async def test_a_failed_coding_agent_pass_is_incomplete_but_still_reports_its_cost(tmp_path):
-    from sift.agents import CLAUDE_CODE
-    from sift.finder import CodingAgentHarness
-
-    runner, _ = agent_answering(json.dumps({"is_error": True, "subtype": "error_max_turns", "total_cost_usd": 0.3}))
-    (task, *_) = plan_tasks(parse_config(None), "u")
-    result = await CodingAgentHarness(CLAUDE_CODE, "m", 6, tmp_path, "d", {}, runner).review(task)
-    assert not result.completed and result.candidates == () and result.usd == 0.3
-
-
-class PrSource:
-    def __init__(self, diff):
-        from conftest import make_pr
-
-        self.pr = make_pr()
-        self.diff = diff
-
-    def pull_request(self, number):
-        return self.pr
-
-    def compare_diff(self, base, head):
-        assert (base, head) == (self.pr.base_sha, self.pr.head_sha)
-        return self.diff
-
-
-@sync
-async def test_the_agent_finder_checks_out_the_head_runs_every_task_and_sums_their_cost(tmp_path):
-    from contextlib import contextmanager
-
-    from sift.agents import CLAUDE_CODE
-    from sift.finder import agent_finder
-
-    checked_out = []
-
-    @contextmanager
-    def fake_checkout(repository, sha, token):
-        checked_out.append((repository, sha, token))
-        yield tmp_path
-
-    runner, calls = agent_answering(RECORDED_REPLY)
-    source = PrSource("the diff")
-    finder = agent_finder(source, 7, CLAUDE_CODE, base_env={}, runner=runner, check_out=fake_checkout)
-    result = await finder(source.pr.url, parse_config(None), "tok")
-
-    assert checked_out == [("acme/widgets", "e" * 40, "tok")]
-    assert len(calls) == 2 and result.completed_passes == 2 and len(result.candidates) == 2
-    assert result.usd == pytest.approx(2 * 0.00106119) and result.model == "claude-sonnet-5-5"
-
-
-@sync
-async def test_without_a_diff_or_a_checkout_every_pass_fails():
-    from contextlib import contextmanager
-
-    from sift.agents import CLAUDE_CODE
-    from sift.finder import agent_finder
-    from sift.workspace import CheckoutError
-
-    @contextmanager
-    def broken_checkout(repository, sha, token):
-        raise CheckoutError("denied")
-        yield
-
-    runner, calls = agent_answering(RECORDED_REPLY)
-    no_diff = agent_finder(PrSource(None), 7, CLAUDE_CODE, base_env={}, runner=runner, check_out=broken_checkout)
-    no_checkout = agent_finder(PrSource("d"), 7, CLAUDE_CODE, base_env={}, runner=runner, check_out=broken_checkout)
-    for finder in (no_diff, no_checkout):
-        result = await finder("u", parse_config(None), "tok")
-        assert (result.failed_passes, result.completed_passes) == (2, 0)
-    assert calls == []
+def test_pinned_pr_agent_drops_exactly_the_hidden_files(tmp_path):
+    """The contract with PR-Agent itself: its settings loader parses the list and its file filter applies it."""
+    hidden = ("src/a.py", "we ird/[x]+(1).py", "dir/ü.js")
+    probe = (
+        "import json, sys\n"
+        "from types import SimpleNamespace\n"
+        "from pr_agent.algo.file_filter import filter_ignored\n"
+        "names = json.loads(sys.argv[1])\n"
+        "kept = filter_ignored([SimpleNamespace(filename=n) for n in names])\n"
+        "print(json.dumps([f.filename for f in kept]))\n"
+    )
+    names = [*hidden, "src/a.pyx", "src/aXpy", "x/src/a.py", "keep.py"]
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "IGNORE__REGEX": hidden_paths(hidden)}
+    out = subprocess.run(
+        [sys.executable, "-c", probe, json.dumps(names)], env=env, cwd=tmp_path, capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == ["src/a.pyx", "src/aXpy", "x/src/a.py", "keep.py"]

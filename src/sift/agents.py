@@ -1,8 +1,9 @@
 """Coding agent CLIs run headless, as Sift's finder and as the model behind its verifier and summarizer.
 
-Each agent is one `AgentCli` entry in `AGENTS`: how to build its argv and env, how to read its reply, and
-which of its models stands in for a Sift role. The agent bills its own login, so the keys Sift would bill
-and the GitHub token are stripped from its environment.
+An `AgentCli` runs one model two ways: `explore` reads a checkout with read-only tools and answers in a JSON
+schema, `complete` answers from the prompt alone with no tools. Each agent has one `AgentSpec` in `AGENTS`: how
+to start it on a model, and which of its models stands in for a Sift role. The agent bills its own login, so the
+keys Sift would bill and the GitHub token are stripped from its environment.
 """
 
 from __future__ import annotations
@@ -13,14 +14,22 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Protocol
 
 from sift.llm import Budget, extract_json
 from sift.usage import Role
 
 log = logging.getLogger("sift")
 
-STRIPPED_ENV = ("ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY")
-DEFAULT_TIMEOUT_S = 180.0
+STRIPPED_ENV = (
+    "ANTHROPIC_API_KEY",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+)
+COMPLETION_TIMEOUT_S = 180.0
 
 
 @dataclass(frozen=True)
@@ -40,61 +49,92 @@ class Completed:
     stderr: str
 
 
-AgentRunner = Callable[[list[str], Mapping[str, str], Path | None, str, float], Awaitable[Completed]]
+AgentRunner = Callable[[list[str], Mapping[str, str], Path | None, str, float | None], Awaitable[Completed]]
 
 
-async def subprocess_agent(argv: list[str], env: Mapping[str, str], cwd: Path | None, stdin: str,
-                           timeout_s: float) -> Completed:
-    """Run the agent with the prompt on stdin, so a large diff never meets the argv length limit."""
+async def subprocess_agent(
+    argv: list[str], env: Mapping[str, str], cwd: Path | None, stdin: str, timeout_s: float | None
+) -> Completed:
+    """Run the agent with the prompt on stdin, so a large diff never meets the argv length limit. A timeout or a
+    cancellation (a task's deadline) kills the process."""
     process = await asyncio.create_subprocess_exec(
-        *argv, env=dict(env), cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE)
+        *argv,
+        env=dict(env),
+        cwd=cwd,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
     try:
         out, err = await asyncio.wait_for(process.communicate(stdin.encode()), timeout_s)
-    except TimeoutError:
+    except (TimeoutError, asyncio.CancelledError):
         process.kill()
         await process.wait()
         raise
     return Completed(process.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace"))
 
 
+class AgentCli(Protocol):
+    """One coding agent on one model."""
+
+    @property
+    def name(self) -> str: ...
+
+    async def explore(self, prompt: str, system: str, schema: str, cwd: Path) -> AgentReply:
+        """Read files under `cwd` with read-only tools and answer in the JSON `schema`. No time limit of its own."""
+        ...
+
+    async def complete(self, prompt: str, system: str) -> AgentReply:
+        """Answer from the prompt alone, with no tools, within `COMPLETION_TIMEOUT_S`."""
+        ...
+
+
 @dataclass(frozen=True)
-class AgentCli:
+class AgentSpec:
     name: str
-    explore_argv: Callable[[str, str, str], list[str]]  # (model, system, JSON schema): read-only file tools
-    complete_argv: Callable[[str, str], list[str]]  # (model, system): no tools
-    parse: Callable[[str], AgentReply]
     native_prefix: str  # Sift model ids with this prefix name one of the agent's own models
     defaults: Mapping[Role, str]
+    start: Callable[[str, Mapping[str, str], AgentRunner], AgentCli]  # (model, base env, runner)
+    metered_env: tuple[str, ...] = ()  # env vars that send the agent's calls to a billed route, not the login
 
-    def env(self, base: Mapping[str, str]) -> dict[str, str]:
-        return {k: v for k, v in base.items() if k not in STRIPPED_ENV}
+    def metered_route(self, env: Mapping[str, str]) -> str | None:
+        """The variable that would bill the agent's calls to an account, so they are not on a subscription."""
+        return next((name for name in self.metered_env if env.get(name)), None)
 
-    def model_for(self, role: Role, model: str) -> str:
+    def model_for(self, role: Role, model: str, warned: set[str]) -> str:
+        """The agent's own model id for a Sift role. A model the agent cannot run is replaced by its default for
+        the role, and said so once in `warned`, the caller's record of what it already said."""
         if model.startswith(self.native_prefix):
             return model.removeprefix(self.native_prefix)
-        if (self.name, model) not in _substituted:
-            _substituted.add((self.name, model))
+        if model not in warned:
+            warned.add(model)
             log.info("%s cannot run %s; the %s role uses %s", self.name, model, role, self.defaults[role])
         return self.defaults[role]
 
 
-_substituted: set[tuple[str, str]] = set()
-
-
-async def ask(agent: AgentCli, argv: list[str], *, base_env: Mapping[str, str], cwd: Path | None, prompt: str,
-              timeout_s: float, runner: AgentRunner = subprocess_agent) -> AgentReply:
+async def run_agent(
+    name: str,
+    argv: list[str],
+    *,
+    env: Mapping[str, str],
+    cwd: Path | None,
+    prompt: str,
+    timeout_s: float | None,
+    runner: AgentRunner,
+    parse: Callable[[str], AgentReply],
+) -> AgentReply:
     """One agent run. Any failure is an `AgentReply` with `error` set, never an exception."""
     try:
-        done = await runner(argv, agent.env(base_env), cwd, prompt, timeout_s)
+        done = await runner(argv, {k: v for k, v in env.items() if k not in STRIPPED_ENV}, cwd, prompt, timeout_s)
     except TimeoutError:
-        return _failed(f"{agent.name} timed out after {timeout_s:.0f}s")
+        return _failed(f"{name} timed out after {timeout_s:.0f}s" if timeout_s else f"{name} timed out")
     except OSError as error:
-        return _failed(f"{agent.name} could not start: {error}")
-    reply = agent.parse(done.stdout)
+        return _failed(f"{name} could not start: {error}")
+    reply = parse(done.stdout)
     if done.code != 0:
-        reply = replace(reply, error=f"{agent.name} exited with code {done.code}"
-                        + (f" ({reply.error})" if reply.error else ""))
+        reply = replace(
+            reply, error=f"{name} exited with code {done.code}" + (f" ({reply.error})" if reply.error else "")
+        )
     if reply.error and done.stderr.strip():
         reply = replace(reply, error=f"{reply.error}: {done.stderr.strip()[-500:]}")
     return reply
@@ -116,16 +156,19 @@ def parse_claude(stdout: str) -> AgentReply:
         return _failed("claude printed no JSON reply")
     if not isinstance(data, dict):
         return _failed("claude's reply is not a JSON object")
-    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    raw_usage = data.get("usage")
+    usage = raw_usage if isinstance(raw_usage, dict) else {}
     cost = data.get("total_cost_usd")
     structured = data.get("structured_output")
-    text = data.get("result") if isinstance(data.get("result"), str) else ""
+    raw_text = data.get("result")
+    text = raw_text if isinstance(raw_text, str) else ""
     failed = data.get("is_error") is not False or data.get("subtype") != "success"
     return AgentReply(
         structured=structured if isinstance(structured, dict) else None,
         text=text,
-        prompt_tokens=sum(_count(usage.get(k)) for k in (
-            "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+        prompt_tokens=sum(
+            _count(usage.get(k)) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        ),
         completion_tokens=_count(usage.get("output_tokens")),
         notional_usd=float(cost) if isinstance(cost, int | float) and not isinstance(cost, bool) else 0.0,
         error=f"claude reported an error ({data.get('subtype')}): {text[:300]}" if failed else None,
@@ -134,23 +177,78 @@ def parse_claude(stdout: str) -> AgentReply:
 
 # Untrusted input reaches these runs, so nothing the checkout or the user's setup holds may change them:
 # no settings or hooks, no MCP servers, no slash commands, file tools confined to the working directory.
-_CLAUDE_COMMON = ("--output-format", "json", "--setting-sources", "", "--strict-mcp-config",
-                  "--disable-slash-commands", "--no-session-persistence", "--permission-mode", "dontAsk",
-                  "--restricted")
-
-CLAUDE_CODE = AgentCli(
-    name="claude-code",
-    explore_argv=lambda model, system, schema: [
-        "claude", "-p", *_CLAUDE_COMMON, "--model", model, "--system-prompt", system,
-        "--tools", "Read,Grep,Glob", "--json-schema", schema],
-    complete_argv=lambda model, system: [
-        "claude", "-p", *_CLAUDE_COMMON, "--model", model, "--system-prompt", system, "--tools", ""],
-    parse=parse_claude,
-    native_prefix="anthropic/",
-    defaults={"finder": "claude-sonnet-5-5", "verifier": "claude-haiku-5-5", "summarizer": "claude-haiku-5-5"},
+_CLAUDE_COMMON = (
+    "--output-format",
+    "json",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--permission-mode",
+    "dontAsk",
+    "--restricted",
 )
 
-AGENTS: Mapping[str, AgentCli] = {agent.name: agent for agent in (CLAUDE_CODE,)}
+
+@dataclass(frozen=True)
+class ClaudeCode:
+    """`claude -p` on one model, on the user's Claude Code login."""
+
+    model: str
+    base_env: Mapping[str, str]
+    runner: AgentRunner = subprocess_agent
+    name: str = "claude-code"
+
+    def _argv(self, system: str, *tools: str) -> list[str]:
+        return ["claude", "-p", *_CLAUDE_COMMON, "--model", self.model, "--system-prompt", system, "--tools", *tools]
+
+    async def explore(self, prompt: str, system: str, schema: str, cwd: Path) -> AgentReply:
+        argv = [*self._argv(system, "Read,Grep,Glob"), "--json-schema", schema]
+        return await run_agent(
+            self.name,
+            argv,
+            env=self.base_env,
+            cwd=cwd,
+            prompt=prompt,
+            timeout_s=None,
+            runner=self.runner,
+            parse=parse_claude,
+        )
+
+    async def complete(self, prompt: str, system: str) -> AgentReply:
+        return await run_agent(
+            self.name,
+            self._argv(system, ""),
+            env=self.base_env,
+            cwd=None,
+            prompt=prompt,
+            timeout_s=COMPLETION_TIMEOUT_S,
+            runner=self.runner,
+            parse=parse_claude,
+        )
+
+
+CLAUDE_CODE = AgentSpec(
+    name="claude-code",
+    native_prefix="anthropic/",
+    defaults={"finder": "claude-sonnet-5-5", "verifier": "claude-haiku-5-5", "summarizer": "claude-haiku-5-5"},
+    start=lambda model, env, runner: ClaudeCode(model, env, runner),
+    metered_env=(
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_PROFILE",
+        "AWS_BEARER_TOKEN_BEDROCK",
+    ),
+)
+
+AGENTS: Mapping[str, AgentSpec] = {spec.name: spec for spec in (CLAUDE_CODE,)}
 
 
 class AgentError(RuntimeError):
@@ -158,23 +256,30 @@ class AgentError(RuntimeError):
 
 
 class AgentModelClient:
-    """A `ModelClient` that answers each call with one no-tools agent run, charged to the budget."""
+    """A `ModelClient` that answers each call with one no-tools agent run, charged to the budget as a subscription
+    row. One client serves one run, so it says once per model that the agent cannot run it."""
 
-    def __init__(self, budget: Budget, agent: AgentCli, *, base_env: Mapping[str, str],
-                 runner: AgentRunner = subprocess_agent, timeout_s: float = DEFAULT_TIMEOUT_S):
+    def __init__(
+        self, budget: Budget, spec: AgentSpec, *, base_env: Mapping[str, str], runner: AgentRunner = subprocess_agent
+    ):
         self.budget = budget
-        self.agent = agent
+        self.spec = spec
         self.base_env = base_env
         self.runner = runner
-        self.timeout_s = timeout_s
+        self._warned: set[str] = set()
 
     async def complete_json(self, role: Role, model: str, system: str, user: str) -> dict:
         self.budget.check()
-        native = self.agent.model_for(role, model)
-        reply = await ask(self.agent, self.agent.complete_argv(native, system), base_env=self.base_env, cwd=None,
-                          prompt=user, timeout_s=self.timeout_s, runner=self.runner)
-        self.budget.charge(role, native, usd=reply.notional_usd, prompt_tokens=reply.prompt_tokens,
-                           completion_tokens=reply.completion_tokens)
+        native = self.spec.model_for(role, model, self._warned)
+        reply = await self.spec.start(native, self.base_env, self.runner).complete(user, system)
+        self.budget.charge(
+            role,
+            native,
+            usd=reply.notional_usd,
+            prompt_tokens=reply.prompt_tokens,
+            completion_tokens=reply.completion_tokens,
+            billing="subscription",
+        )
         if reply.error:
             raise AgentError(reply.error)
         return extract_json(reply.text)

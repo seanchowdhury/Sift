@@ -17,7 +17,8 @@ def test_empty_config_gives_documented_defaults():
 
 
 def test_full_config_is_parsed():
-    cfg = parse_config("""
+    cfg = parse_config(
+        """
 version: 1
 roles:
   finder: openai/some-model
@@ -43,7 +44,9 @@ budget:
   max_usd_per_review: 0.25
 check:
   fail_on: never
-""", guidance="  Be nice.  ")
+""",
+        guidance="  Be nice.  ",
+    )
     assert cfg.roles.finder == "openai/some-model"
     assert cfg.review.level == "deep" and cfg.review.lenses == ("logic", "security")
     assert cfg.review.enable == {Category.TESTS}
@@ -56,29 +59,42 @@ check:
     assert cfg.guidance == "Be nice."
 
 
-@pytest.mark.parametrize("text", [
-    "unknown_key: 1",
-    "review:\n  max_inline: 3",
-    "approval:\n  max_severty: major",
-    "version: 2",
-    "- a list",
-    "review:\n  level: extreme",
-    "review:\n  lenses: [magic]",
-    "review:\n  enable: [vibes]",
-    "review:\n  max_inline_findings: -1",
-    "review:\n  max_inline_findings: true",
-    "review:\n  min_severity: loud",
-    "scope:\n  skip_drafts: yes please",
-    "scope:\n  max_files: 0",
-    "roles:\n  finder: gpt",
-    "approval:\n  reuse: 'diff <= banana'",
-    "approval:\n  reuse: 'review = maybe'",
-    "approval:\n  allowed_paths: src",
-    "budget:\n  max_usd_per_review: 0",
-    "check:\n  fail_on: sometimes",
-    "review: [1, 2]",
-    "a: [unclosed",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "unknown_key: 1",
+        "review:\n  max_inline: 3",
+        "approval:\n  max_severty: major",
+        "version: 2",
+        "- a list",
+        "review:\n  level: extreme",
+        "review:\n  lenses: [magic]",
+        "review:\n  enable: [vibes]",
+        "review:\n  max_inline_findings: -1",
+        "review:\n  max_inline_findings: true",
+        "review:\n  min_severity: loud",
+        "scope:\n  skip_drafts: yes please",
+        "scope:\n  max_files: 0",
+        "roles:\n  finder: gpt",
+        "approval:\n  reuse: 'diff <= banana'",
+        "approval:\n  reuse: 'review = maybe'",
+        "approval:\n  allowed_paths: src",
+        "budget:\n  max_usd_per_review: 0",
+        "budget:\n  max_override_usd: -1",
+        "budget:\n  max_override_usd: true",
+        "check:\n  fail_on: sometimes",
+        "review: [1, 2]",
+        "a: [unclosed",
+    ],
+)
 def test_bad_config_is_rejected(text):
     with pytest.raises(ConfigError):
         parse_config(text)
+
+
+def test_a_budget_comment_is_capped_by_max_override_usd():
+    budget = parse_config("budget:\n  max_usd_per_review: 0.5\n  max_override_usd: 3\n").budget
+    assert budget.limit(None) == 0.5
+    assert budget.limit(2) == 2
+    assert budget.limit(0.1) == 0.1
+    assert budget.limit(50) == 3

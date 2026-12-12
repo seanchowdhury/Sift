@@ -1,6 +1,8 @@
 """Merge duplicates, skip repeats and dismissed findings, rank, and cap.
 
-REVIEW.md rule findings have their own cap and come after defects, so they never crowd out a real bug.
+Major and blocker findings always post inline. The inline cap applies only to lower severities: they fill
+the slots the major ones leave, and the rest go to the summary. REVIEW.md rule findings have their own cap and
+come after defects, so they never crowd out a real bug.
 
 Fingerprints come from the quoted code, not line numbers, so they survive pushes that
 only move lines. Sift reads the fingerprints hidden in its own earlier comments, so
@@ -19,6 +21,7 @@ from sift.domain import Candidate, Confirmed, Finding, Rejected, Severity, Triag
 
 LINE_SLACK = 3
 TEXT_SIMILARITY = 0.35
+ALWAYS_INLINE = Severity.MAJOR
 SEVERITY_WEIGHT = {Severity.BLOCKER: 8.0, Severity.MAJOR: 4.0, Severity.MINOR: 2.0, Severity.NIT: 1.0}
 
 FINGERPRINT_MARKER = re.compile(r"<!--\s*sift:fp=([0-9a-f]{12})\s*-->")
@@ -65,8 +68,10 @@ def _same_cause(a: _Entry, b: _Entry) -> bool:
         return False
     if _squash(a.confirmed.evidence) == _squash(b.confirmed.evidence):
         return True
-    return _similarity(f"{a.candidate.title} {a.candidate.body}", f"{b.candidate.title} {b.candidate.body}") \
+    return (
+        _similarity(f"{a.candidate.title} {a.candidate.body}", f"{b.candidate.title} {b.candidate.body}")
         >= TEXT_SIMILARITY
+    )
 
 
 def _groups(entries: Sequence[_Entry]) -> list[list[_Entry]]:
@@ -98,8 +103,9 @@ def _order(finding: Finding) -> tuple[float, str, int]:
     return -finding.score, finding.span.path, finding.span.start
 
 
-def triage(verified: Sequence[Verified], review: ReviewConfig, previous: Collection[str],
-           dismissed: Collection[str]) -> Triage:
+def triage(
+    verified: Sequence[Verified], review: ReviewConfig, previous: Collection[str], dismissed: Collection[str]
+) -> Triage:
     """`previous` holds fingerprints of Sift's earlier comments on this PR, `dismissed` those with a thumbs-down."""
     entries: list[_Entry] = []
     rejected = 0
@@ -126,10 +132,12 @@ def triage(verified: Sequence[Verified], review: ReviewConfig, previous: Collect
     eligible = sorted((f for f in defects if f.severity >= review.min_severity), key=_order)
     below = [f for f in defects if f.severity < review.min_severity]
     rules = sorted((f for f in fresh if f.rule is not None), key=_order)
-    cap, rule_cap = review.max_inline_findings, review.max_rule_findings
+    major = [f for f in eligible if f.severity >= ALWAYS_INLINE]
+    lesser = [f for f in eligible if f.severity < ALWAYS_INLINE]
+    slots, rule_cap = max(review.max_inline_findings - len(major), 0), review.max_rule_findings
     return Triage(
-        inline=tuple(eligible[:cap] + rules[:rule_cap]),
-        summary=tuple(sorted(eligible[cap:] + below + rules[rule_cap:], key=_order)),
+        inline=tuple(sorted(major + lesser[:slots], key=_order) + rules[:rule_cap]),
+        summary=tuple(sorted(lesser[slots:] + below + rules[rule_cap:], key=_order)),
         carried=tuple(sorted(carried, key=_order)),
         dismissed=dismissed_count,
         rejected=rejected,

@@ -1,9 +1,12 @@
 import json
+from contextlib import contextmanager
 
 import pytest
-from conftest import make_record
+from conftest import make_file, make_pr, make_record
+from fake_github import FakeGitHub, source_file, verifier_by_title
 
 from sift.__main__ import Ignored, format_dry_run, main, parse_event
+from sift.agents import Completed
 from sift.approval import WouldNotApprove
 from sift.render import CheckOutput, InlineComment, RenderedReview
 from sift.run import RunResult, Trigger
@@ -30,11 +33,18 @@ def test_sift_review_comment_triggers_a_manual_run_by_its_author(body):
     assert parse_event("issue_comment", comment(body)) == Trigger(5, manual=True, actor="maint")
 
 
-@pytest.mark.parametrize("payload", [
-    comment("/sift reviewer"), comment("please /sift review"), comment("/sift"), comment("lgtm"),
-    comment("/sift review", action="edited"), comment("/sift review", action="deleted"),
-    comment("/sift review", on_pr=False),
-])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        comment("/sift reviewer"),
+        comment("please /sift review"),
+        comment("/sift"),
+        comment("lgtm"),
+        comment("/sift review", action="edited"),
+        comment("/sift review", action="deleted"),
+        comment("/sift review", on_pr=False),
+    ],
+)
 def test_everything_else_is_ignored(payload):
     assert isinstance(parse_event("issue_comment", payload), Ignored)
 
@@ -47,7 +57,10 @@ def test_dry_run_output_shows_the_review_inline_comments_decision_and_check():
     result = RunResult(
         make_record(),
         review=RenderedReview("the body", (InlineComment("a.py", 12, 10, "inline text"),)),
-        event="COMMENT", action=WouldNotApprove(("too big",)), check=CheckOutput("failure", "1 finding(s)", "details"))
+        event="COMMENT",
+        action=WouldNotApprove(("too big",)),
+        check=CheckOutput("failure", "1 finding(s)", "details"),
+    )
     text = format_dry_run(result)
     assert "event: COMMENT" in text and "the body" in text
     assert "a.py:10-12" in text and "inline text" in text
@@ -73,8 +86,12 @@ def test_actions_mode_never_falls_back_to_the_gh_login(capsys):
 def test_an_ignored_actions_event_exits_zero_without_touching_github(tmp_path, capsys):
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"action": "closed", "pull_request": {"number": 1}}))
-    env = {"GITHUB_TOKEN": "t", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
-           "GITHUB_REPOSITORY": "o/r"}
+    env = {
+        "GITHUB_TOKEN": "t",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_REPOSITORY": "o/r",
+    }
     assert main([], env=env) == 0
     assert "ignoring event" in capsys.readouterr().out
 
@@ -82,12 +99,17 @@ def test_an_ignored_actions_event_exits_zero_without_touching_github(tmp_path, c
 def actions_env(tmp_path, **extra):
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"action": "opened", "pull_request": {"number": 7}}))
-    return {"GITHUB_TOKEN": "t", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
-            "GITHUB_REPOSITORY": "acme/widgets", **extra}
+    return {
+        "GITHUB_TOKEN": "t",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_REPOSITORY": "acme/widgets",
+        **extra,
+    }
 
 
 def stub_run(monkeypatch, outcome):
-    async def fake_run(gh, trigger, settings, **kwargs):
+    async def fake_run(gh, trigger, settings, backend):
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -98,8 +120,10 @@ def stub_run(monkeypatch, outcome):
 
 def test_a_run_writes_its_record_and_appends_the_summary(tmp_path, monkeypatch, capsys):
     record = make_record(pr_number=7)
-    stub_run(monkeypatch, RunResult(record, review=RenderedReview("b", ()), event="COMMENT",
-                                    check=CheckOutput("success", "ok", "fine")))
+    stub_run(
+        monkeypatch,
+        RunResult(record, review=RenderedReview("b", ()), event="COMMENT", check=CheckOutput("success", "ok", "fine")),
+    )
     summary = tmp_path / "summary.md"
     summary.write_text("earlier step\n")
     target = tmp_path / "out" / "record.json"
@@ -123,11 +147,10 @@ def test_the_record_goes_to_runner_temp_then_to_the_working_directory(tmp_path, 
     assert (tmp_path / "sift-run.json").exists()
 
 
-def test_a_dry_run_writes_the_record_and_says_where(tmp_path, monkeypatch, capsys):
+def test_review_prints_the_review_writes_its_record_and_says_where(tmp_path, monkeypatch, capsys):
     stub_run(monkeypatch, RunResult(make_record(dry_run=True), skipped="draft PR"))
     target = tmp_path / "dry.json"
-    assert main(["review", "https://github.com/acme/widgets/pull/7"],
-                env={"GITHUB_TOKEN": "t", "SIFT_RECORD_PATH": str(target)}) == 0
+    assert main(["review", PR], env={"GITHUB_TOKEN": "t", "SIFT_RECORD_PATH": str(target)}) == 0
     out = capsys.readouterr().out
     assert "Skipped: draft PR" in out and f"wrote the run record to {target}" in out
     assert RunRecord.from_json(target.read_text()).dry_run
@@ -136,60 +159,18 @@ def test_a_dry_run_writes_the_record_and_says_where(tmp_path, monkeypatch, capsy
 PR = "https://github.com/acme/widgets/pull/7"
 
 
-def capture_run(monkeypatch, result=None):
-    """Stub `run` and `GitHub`; return what each was called with."""
-    seen: dict = {}
-
-    async def fake_run(gh, trigger, settings, **kwargs):
-        seen.update(trigger=trigger, settings=settings, **kwargs)
-        return result or RunResult(make_record(), review=RenderedReview("the review body", ()),
-                                   check=CheckOutput("success", "ok", "fine"))
-
-    def fake_github(token, repository):
-        seen.update(token=token, repository=repository)
-
-    monkeypatch.setattr("sift.__main__.run", fake_run)
-    monkeypatch.setattr("sift.__main__.GitHub", fake_github)
-    return seen
-
-
-def test_review_prints_the_review_and_posts_nothing_by_default(tmp_path, monkeypatch, capsys):
-    seen = capture_run(monkeypatch)
+def test_review_records_under_the_users_cache_named_after_the_pr(tmp_path, monkeypatch):
+    stub_run(monkeypatch, RunResult(make_record(), skipped="draft PR"))
     assert main(["review", PR], env={"GITHUB_TOKEN": "t", "XDG_CACHE_HOME": str(tmp_path)}) == 0
-    assert seen["settings"].dry_run and seen["settings"].billing == "api"
-    assert seen["trigger"] == Trigger(7, manual=True) and seen["repository"] == "acme/widgets"
-    out = capsys.readouterr().out
-    assert "the review body" in out and "sift: cost $0.0600; finder 2 call(s) on fm" in out
     assert (tmp_path / "sift" / "sift-run-acme-widgets-7.json").exists()
 
 
-def test_review_posts_only_with_post(monkeypatch, capsys, tmp_path):
-    seen = capture_run(monkeypatch)
-    assert main(["review", PR, "--post"], env={"GITHUB_TOKEN": "t", "XDG_CACHE_HOME": str(tmp_path)}) == 0
-    assert not seen["settings"].dry_run
-    out = capsys.readouterr().out
-    assert "posted a review" in out and "the review body" not in out
-
-
-def test_review_with_an_agent_uses_its_login_for_every_role_and_says_the_cost_is_notional(
-        monkeypatch, capsys, tmp_path):
-    from sift.agents import AgentModelClient
-    from sift.llm import Budget
-    from sift.run import pr_agent_find
-
-    seen = capture_run(monkeypatch, RunResult(make_record(billing="subscription"), skipped="draft PR"))
-    assert main(["review", PR, "--agent", "claude-code"],
-                env={"GITHUB_TOKEN": "t", "XDG_CACHE_HOME": str(tmp_path)}) == 0
-    assert seen["settings"].billing == "subscription" and seen["settings"].dry_run
-    assert seen["find"] is not pr_agent_find
-    assert isinstance(seen["model_factory"](Budget(None)), AgentModelClient)
-    assert "API-equivalent, billed to your Claude Code login, not capped" in capsys.readouterr().out
-
-
-def test_review_without_github_token_uses_the_gh_login(monkeypatch, tmp_path):
-    seen = capture_run(monkeypatch)
+def test_review_falls_back_to_the_gh_login(monkeypatch, tmp_path):
+    tokens = []
+    stub_run(monkeypatch, RunResult(make_record(), skipped="draft PR"))
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: tokens.append(token))
     assert main(["review", PR], env={"XDG_CACHE_HOME": str(tmp_path)}, token_lookup=lambda: "gho_local") == 0
-    assert seen["token"] == "gho_local" and seen["settings"].github_token == "gho_local"
+    assert tokens == ["gho_local"]
 
 
 def test_an_unknown_agent_is_a_usage_error():
@@ -197,16 +178,31 @@ def test_an_unknown_agent_is_a_usage_error():
         main(["review", PR, "--agent", "nope"], env={"GITHUB_TOKEN": "t"})
 
 
+@pytest.mark.parametrize("variable", ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "AWS_ACCESS_KEY_ID"])
+def test_a_metered_route_refuses_subscription_mode_before_anything_runs(variable, capsys):
+    assert main(["review", PR, "--agent", "claude-code"], env={"GITHUB_TOKEN": "t", variable: "x"}) == 2
+    err = capsys.readouterr().err
+    assert variable in err and "subscription" in err
+
+
 def test_a_crash_writes_an_error_record_and_still_raises(tmp_path, monkeypatch):
     stub_run(monkeypatch, ConnectionError("github is down"))
     target = tmp_path / "record.json"
     summary = tmp_path / "summary.md"
     with pytest.raises(ConnectionError, match="github is down"):
-        main([], env=actions_env(tmp_path, SIFT_RECORD_PATH=str(target), GITHUB_STEP_SUMMARY=str(summary),
-                                 SIFT_APPROVALS="on"))
+        main(
+            [],
+            env=actions_env(
+                tmp_path, SIFT_RECORD_PATH=str(target), GITHUB_STEP_SUMMARY=str(summary), SIFT_APPROVALS="on"
+            ),
+        )
     record = RunRecord.from_json(target.read_text())
     assert (record.outcome, record.skip_reason, record.repository, record.pr_number) == (
-        "error", "ConnectionError", "acme/widgets", 7)
+        "error",
+        "ConnectionError",
+        "acme/widgets",
+        7,
+    )
     assert (record.trigger, record.approval_mode, record.total_usd) == ("pull_request", "on", 0)
     assert "**error**" in summary.read_text()
 
@@ -215,6 +211,100 @@ def test_an_ignored_event_leaves_no_record(tmp_path):
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"action": "closed", "pull_request": {"number": 1}}))
     target = tmp_path / "record.json"
-    env = {"GITHUB_TOKEN": "t", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
-           "GITHUB_REPOSITORY": "o/r", "SIFT_RECORD_PATH": str(target)}
+    env = {
+        "GITHUB_TOKEN": "t",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_REPOSITORY": "o/r",
+        "SIFT_RECORD_PATH": str(target),
+    }
     assert main([], env=env) == 0 and not target.exists()
+
+
+@pytest.mark.parametrize(
+    "body, usd",
+    [
+        ("/sift review --budget 4", 4.0),
+        ("/sift review --budget $2.50", 2.5),
+        ("/sift review --budget=3", 3.0),
+        ("/sift review\nplease use --budget 9 next time", None),
+    ],
+)
+def test_a_budget_on_the_command_line_of_the_comment_is_read(body, usd):
+    assert parse_event("issue_comment", comment(body)) == Trigger(5, manual=True, actor="maint", budget_usd=usd)
+
+
+@pytest.mark.parametrize("body", ["/sift review --budget", "/sift review --budget lots", "/sift review --budget 0"])
+def test_a_budget_that_is_not_a_positive_amount_is_ignored(body):
+    assert isinstance(parse_event("issue_comment", comment(body)), Ignored)
+
+
+class FakeClaude:
+    """The `claude` binary: finds one issue when it is given the schema and a checkout, else answers as the verifier."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self.verifier = verifier_by_title()
+
+    async def __call__(self, argv, env, cwd, stdin, timeout_s):
+        self.calls.append({"argv": argv, "env": dict(env), "cwd": cwd, "stdin": stdin})
+        usage = {"input_tokens": 100, "output_tokens": 10}
+        if "--json-schema" in argv:
+            issue = {
+                "relevant_file": f"{cwd}/app/db.py",
+                "start_line": 5,
+                "end_line": 5,
+                "issue_header": "major issue 5",
+                "issue_content": "Wording5 word5 term5 extra5",
+                "confidence": 8,
+            }
+            reply = {"structured_output": {"issues": [issue]}, "result": ""}
+        else:
+            system = argv[argv.index("--system-prompt") + 1]
+            reply = {"result": json.dumps(self.verifier.answer("m", system, stdin))}
+        body = {"subtype": "success", "is_error": False, "total_cost_usd": 0.05, "usage": usage, **reply}
+        return Completed(0, json.dumps(body), "")
+
+
+def review_with_claude(monkeypatch, tmp_path, *flags):
+    """`sift review PR --agent claude-code`, through the real `run`, with GitHub, git and `claude` faked."""
+    patch = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 61))
+    pr = make_pr()
+    gh = FakeGitHub(pr, [make_file("app/db.py", patch)], texts={"app/db.py": source_file()})
+    gh.diffs[(pr.base_sha, pr.head_sha)] = f"diff --git a/app/db.py b/app/db.py\n{patch}\n"
+    checkout_root = tmp_path / "checkout"
+    checkout_root.mkdir()
+    checkouts = []
+
+    @contextmanager
+    def fake_checkout(repository, sha, token):
+        checkouts.append((repository, sha, token))
+        yield checkout_root
+
+    claude = FakeClaude()
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: gh)
+    monkeypatch.setattr("sift.harness.checkout", fake_checkout)
+    env = {"GITHUB_TOKEN": "tok", "XDG_CACHE_HOME": str(tmp_path / "cache"), "PATH": "/bin", "GH_TOKEN": "g"}
+    code = main(["review", PR, "--agent", "claude-code", *flags], env=env, agent_runner=claude)
+    return code, gh, claude, checkouts, checkout_root
+
+
+def test_review_with_claude_prints_and_posts_nothing_by_default(monkeypatch, tmp_path, capsys):
+    code, gh, claude, checkouts, root = review_with_claude(monkeypatch, tmp_path)
+    out = capsys.readouterr().out
+    assert code == 0 and gh.created == [] and gh.checks == [] and gh.issue_comment_log == []
+    assert "major issue 5" in out and "=== Review" in out
+    assert checkouts == [("acme/widgets", "e" * 40, "tok")]
+    explores = [c for c in claude.calls if "--json-schema" in c["argv"]]
+    completions = [c for c in claude.calls if "--json-schema" not in c["argv"]]
+    assert len(explores) == 2 and all(c["cwd"] == root for c in explores)
+    assert completions and all(c["cwd"] is None for c in completions)
+    assert all("GH_TOKEN" not in c["env"] and "GITHUB_TOKEN" not in c["env"] for c in claude.calls)
+    assert "spent $0.0000; $" in out and "notional on claude-code" in out
+
+
+def test_review_with_claude_posts_the_review_and_check_only_with_post(monkeypatch, tmp_path, capsys):
+    code, gh, _, _, _ = review_with_claude(monkeypatch, tmp_path, "--post")
+    out = capsys.readouterr().out
+    assert code == 0 and len(gh.created) == 1 and len(gh.checks) == 1
+    assert "posted a review" in out and "major issue 5" in gh.created[0]["comments"][0]["body"]

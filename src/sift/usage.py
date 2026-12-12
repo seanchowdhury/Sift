@@ -27,7 +27,6 @@ ROLES: tuple[Role, ...] = get_args(Role)
 TRIGGER_KINDS: tuple[TriggerKind, ...] = get_args(TriggerKind)
 OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
 BILLINGS: tuple[Billing, ...] = get_args(Billing)
-SUBSCRIPTION_NOTE = "API-equivalent, billed to your Claude Code login, not capped"
 
 
 class RecordError(ValueError):
@@ -38,13 +37,25 @@ class UnsupportedVersion(RecordError):
     pass
 
 
+def subscription_note(name: str) -> str:
+    return f"API-equivalent, billed to your {name} login, not capped"
+
+
 @dataclass(frozen=True)
 class RoleUsage:
+    """One ledger row. A `subscription` row's `usd` is notional: what the tokens would cost on the API."""
+
     model: str
     calls: int
     prompt_tokens: int
     completion_tokens: int
     usd: float
+    billing: Billing = "api"
+
+
+def usage_role(key: str) -> str:
+    """The role of a usage key: `finder`, or `finder:<model>/<billing>` when a role used several models."""
+    return key.split(":", 1)[0]
 
 
 @dataclass(frozen=True)
@@ -68,8 +79,8 @@ class RunRecord:
     dismissed: int
     rejected: Mapping[str, int]
     incomplete: tuple[str, ...]
-    usage: Mapping[Role, RoleUsage]
-    total_usd: float
+    usage: Mapping[str, RoleUsage]
+    total_usd: float  # real spend: the rows billed to an API key
     approval_mode: str
     approval_action: str
     approval_reason: str | None
@@ -77,7 +88,7 @@ class RunRecord:
     dry_run: bool
     threads_resolved: int = 0
     threads_still_open: int = 0
-    billing: Billing = "api"
+    subscription_usd: float = 0.0  # notional spend: the rows a subscription paid for
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2) + "\n"
@@ -93,15 +104,23 @@ class RunRecord:
         version = data.get("schema_version")
         if version != SCHEMA_VERSION or isinstance(version, bool):
             raise UnsupportedVersion(
-                f"unsupported run record schema_version {version!r}; this Sift reads version {SCHEMA_VERSION}")
+                f"unsupported run record schema_version {version!r}; this Sift reads version {SCHEMA_VERSION}"
+            )
         return _parse(data)
 
 
-_STRINGS = ("sift_version", "repository", "head_sha", "started_at", "finished_at", "approval_mode",
-            "approval_action")
+_STRINGS = ("sift_version", "repository", "head_sha", "started_at", "finished_at", "approval_mode", "approval_action")
 _OPTIONAL_STRINGS = ("skip_reason", "approval_reason", "check_conclusion")
-_INTEGERS = ("pr_number", "files_reviewed", "candidates", "confirmed", "posted_inline", "in_summary", "repeats",
-             "dismissed")
+_INTEGERS = (
+    "pr_number",
+    "files_reviewed",
+    "candidates",
+    "confirmed",
+    "posted_inline",
+    "in_summary",
+    "repeats",
+    "dismissed",
+)
 _INTEGERS_ADDED_LATER = ("threads_resolved", "threads_still_open")
 
 
@@ -126,9 +145,13 @@ def _role_usage(role: str, raw: Any) -> RoleUsage:
     if not isinstance(raw, dict):
         raise RecordError(f"`usage.{role}` in the run record is not an object")
     return RoleUsage(
-        model=_field(raw, "model", str), calls=_field(raw, "calls", int),
-        prompt_tokens=_field(raw, "prompt_tokens", int), completion_tokens=_field(raw, "completion_tokens", int),
-        usd=float(_field(raw, "usd", (int, float))))
+        model=_field(raw, "model", str),
+        calls=_field(raw, "calls", int),
+        prompt_tokens=_field(raw, "prompt_tokens", int),
+        completion_tokens=_field(raw, "completion_tokens", int),
+        usd=float(_field(raw, "usd", (int, float))),
+        billing=_choice(raw, "billing", BILLINGS) if "billing" in raw else "api",
+    )
 
 
 def _parse(data: Mapping[str, Any]) -> RunRecord:
@@ -139,29 +162,36 @@ def _parse(data: Mapping[str, Any]) -> RunRecord:
     if not all(isinstance(p, str) for p in incomplete):
         raise RecordError("`incomplete` in the run record must list strings")
     usage = _field(data, "usage", dict)
-    unknown = set(usage) - set(ROLES)
+    unknown = {key for key in usage if usage_role(key) not in ROLES}
     if unknown:
         raise RecordError(f"`usage` in the run record has unknown roles: {', '.join(sorted(unknown))}")
-    return RunRecord(
-        schema_version=SCHEMA_VERSION,
+    fields: dict[str, Any] = {
         **{name: _field(data, name, str) for name in _STRINGS},
         **{name: _field(data, name, (str, type(None))) for name in _OPTIONAL_STRINGS},
         **{name: _field(data, name, int) for name in _INTEGERS},
         **{name: _field(data, name, int) if name in data else 0 for name in _INTEGERS_ADDED_LATER},
+    }
+    return RunRecord(
+        schema_version=SCHEMA_VERSION,
+        **fields,
         trigger=_choice(data, "trigger", TRIGGER_KINDS),
         outcome=_choice(data, "outcome", OUTCOMES),
         rejected=dict(rejected),
         incomplete=tuple(incomplete),
         usage={role: _role_usage(role, raw) for role, raw in usage.items()},
         total_usd=float(_field(data, "total_usd", (int, float))),
+        subscription_usd=float(_field(data, "subscription_usd", (int, float))) if "subscription_usd" in data else 0.0,
         dry_run=_field(data, "dry_run", bool),
-        billing=_choice(data, "billing", BILLINGS) if "billing" in data else "api",
     )
 
 
 _ACTIONS: Mapping[type, str] = {
-    Approve: "approve", KeepApproval: "keep", Dismiss: "dismiss", WouldApprove: "would_approve",
-    WouldNotApprove: "would_not_approve", Nothing: "none",
+    Approve: "approve",
+    KeepApproval: "keep",
+    Dismiss: "dismiss",
+    WouldApprove: "would_approve",
+    WouldNotApprove: "would_not_approve",
+    Nothing: "none",
 }
 
 
@@ -176,46 +206,90 @@ NO_ACTION = Nothing()
 
 
 def build_record(
-    *, sift_version: str, repository: str, pr_number: int, head_sha: str, trigger: TriggerKind,
-    started_at: str, finished_at: str, mode: Mode, dry_run: bool, usage: Mapping[Role, RoleUsage],
-    skipped: str | None = None, error: str | None = None, files_reviewed: int = 0, candidates: int = 0,
-    verified: Sequence[Verified] = (), triage: Triage | None = None, coverage: Coverage = NO_COVERAGE,
-    action: Action = NO_ACTION, check: CheckOutput | None = None, threads_resolved: int = 0,
-    threads_still_open: int = 0, billing: Billing = "api",
+    *,
+    sift_version: str,
+    repository: str,
+    pr_number: int,
+    head_sha: str,
+    trigger: TriggerKind,
+    started_at: str,
+    finished_at: str,
+    mode: Mode,
+    dry_run: bool,
+    usage: Mapping[str, RoleUsage],
+    skipped: str | None = None,
+    error: str | None = None,
+    files_reviewed: int = 0,
+    candidates: int = 0,
+    verified: Sequence[Verified] = (),
+    triage: Triage | None = None,
+    coverage: Coverage = NO_COVERAGE,
+    action: Action = NO_ACTION,
+    check: CheckOutput | None = None,
+    threads_resolved: int = 0,
+    threads_still_open: int = 0,
 ) -> RunRecord:
-    rejections = Counter(v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
+    rejections = Counter[str](v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
     inline = len(triage.inline) if triage else 0
     return RunRecord(
-        schema_version=SCHEMA_VERSION, sift_version=sift_version, repository=repository, pr_number=pr_number,
-        head_sha=head_sha, trigger=trigger, started_at=started_at, finished_at=finished_at,
-        outcome="error" if error else "skipped" if skipped else "reviewed", skip_reason=error or skipped,
+        schema_version=SCHEMA_VERSION,
+        sift_version=sift_version,
+        repository=repository,
+        pr_number=pr_number,
+        head_sha=head_sha,
+        trigger=trigger,
+        started_at=started_at,
+        finished_at=finished_at,
+        outcome="error" if error else "skipped" if skipped else "reviewed",
+        skip_reason=error or skipped,
         files_reviewed=files_reviewed,
-        candidates=candidates, confirmed=len(verified) - sum(rejections.values()),
-        posted_inline=0 if dry_run else inline, in_summary=len(triage.summary) if triage else 0,
-        repeats=triage.repeats if triage else 0, dismissed=triage.dismissed if triage else 0,
-        rejected=dict(rejections), incomplete=coverage.problems, usage=dict(usage),
-        total_usd=round(sum(u.usd for u in usage.values()), 6), approval_mode=mode.value,
-        approval_action=_ACTIONS[type(action)], approval_reason=_action_reason(action),
-        check_conclusion=check.conclusion if check else None, dry_run=dry_run,
-        threads_resolved=0 if dry_run else threads_resolved, threads_still_open=threads_still_open,
-        billing=billing,
+        candidates=candidates,
+        confirmed=len(verified) - sum(rejections.values()),
+        posted_inline=0 if dry_run else inline,
+        in_summary=len(triage.summary) if triage else 0,
+        repeats=triage.repeats if triage else 0,
+        dismissed=triage.dismissed if triage else 0,
+        rejected=dict(rejections),
+        incomplete=coverage.problems,
+        usage=dict(usage),
+        total_usd=round(sum(u.usd for u in usage.values() if u.billing == "api"), 6),
+        subscription_usd=round(sum(u.usd for u in usage.values() if u.billing == "subscription"), 6),
+        approval_mode=mode.value,
+        approval_action=_ACTIONS[type(action)],
+        approval_reason=_action_reason(action),
+        check_conclusion=check.conclusion if check else None,
+        dry_run=dry_run,
+        threads_resolved=0 if dry_run else threads_resolved,
+        threads_still_open=threads_still_open,
     )
 
 
-def error_record(*, sift_version: str, repository: str, pr_number: int, trigger: TriggerKind, started_at: str,
-                 finished_at: str, mode: Mode, dry_run: bool, error: BaseException,
-                 billing: Billing = "api") -> RunRecord:
+def error_record(
+    *,
+    sift_version: str,
+    repository: str,
+    pr_number: int,
+    trigger: TriggerKind,
+    started_at: str,
+    finished_at: str,
+    mode: Mode,
+    dry_run: bool,
+    error: BaseException,
+) -> RunRecord:
     """The record of a run that crashed. Only the exception's type is kept; the job log has the rest."""
     return build_record(
-        sift_version=sift_version, repository=repository, pr_number=pr_number, head_sha="", trigger=trigger,
-        started_at=started_at, finished_at=finished_at, mode=mode, dry_run=dry_run, usage={},
-        error=type(error).__name__, billing=billing)
-
-
-def cost_text(record: RunRecord) -> str:
-    """The run's total cost, saying when it is notional because a subscription paid for it."""
-    usd = f"${record.total_usd:.4f}"
-    return f"{usd} ({SUBSCRIPTION_NOTE})" if record.billing == "subscription" else usd
+        sift_version=sift_version,
+        repository=repository,
+        pr_number=pr_number,
+        head_sha="",
+        trigger=trigger,
+        started_at=started_at,
+        finished_at=finished_at,
+        mode=mode,
+        dry_run=dry_run,
+        usage={},
+        error=type(error).__name__,
+    )
 
 
 def _tokens(n: int) -> str:
@@ -224,12 +298,18 @@ def _tokens(n: int) -> str:
 
 def render_summary(record: RunRecord) -> str:
     """The markdown shown on the workflow run's summary page."""
-    lines = [f"### Sift run: {record.repository}#{record.pr_number}", "",
-             f"Outcome: **{record.outcome}**" + (f" ({record.skip_reason})" if record.skip_reason else "")
-             + (" (dry run)" if record.dry_run else ""), ""]
+    lines = [
+        f"### Sift run: {record.repository}#{record.pr_number}",
+        "",
+        f"Outcome: **{record.outcome}**"
+        + (f" ({record.skip_reason})" if record.skip_reason else "")
+        + (" (dry run)" if record.dry_run else ""),
+        "",
+    ]
     if record.outcome == "reviewed":
         lines += [
-            "| Findings | |", "|---|---|",
+            "| Findings | |",
+            "|---|---|",
             f"| Candidates from the finder | {record.candidates} |",
             f"| Confirmed by the verifier | {record.confirmed} |",
             f"| Posted inline | {record.posted_inline} |",
@@ -246,8 +326,13 @@ def render_summary(record: RunRecord) -> str:
         lines.append("")
     if record.usage:
         lines += ["| Role | Model | Calls | Tokens in | Tokens out | Cost |", "|---|---|---:|---:|---:|---:|"]
-        lines += [f"| {role} | {u.model} | {u.calls} | {_tokens(u.prompt_tokens)} | {_tokens(u.completion_tokens)} "
-                  f"| ${u.usd:.4f} |" for role, u in record.usage.items()]
+        lines += [
+            f"| {usage_role(key)} | {u.model} | {u.calls} | {_tokens(u.prompt_tokens)} "
+            f"| {_tokens(u.completion_tokens)} | ${u.usd:.4f}{'*' if u.billing == 'subscription' else ''} |"
+            for key, u in record.usage.items()
+        ]
         lines.append("")
-    lines.append(f"Total cost: {cost_text(record)}")
+    lines.append(f"Total cost: ${record.total_usd:.4f}")
+    if record.subscription_usd:
+        lines.append(f"Subscription cost (*): ${record.subscription_usd:.4f}, {subscription_note('coding agent')}")
     return "\n".join(lines) + "\n"

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sift.github import GitHub, GitHubError
-from sift.usage import SUBSCRIPTION_NOTE, RecordError, Role, RunRecord, UnsupportedVersion
+from sift.usage import Billing, RecordError, RunRecord, UnsupportedVersion, usage_role
 
 ARTIFACT_PREFIX = "sift-run-"
 MAX_RECORD_BYTES = 1_000_000
@@ -82,8 +82,9 @@ def fetch_records(gh: GitHub, since: datetime) -> Fetched:
 
 @dataclass(frozen=True)
 class RoleRow:
-    role: Role
+    role: str
     model: str
+    billing: Billing
     calls: int
     prompt_tokens: int
     completion_tokens: int
@@ -123,40 +124,63 @@ def aggregate(records: Sequence[RunRecord]) -> Report:
     outcomes = Counter(r.outcome for r in records)
     reviewed = [r for r in records if r.outcome == "reviewed"]
 
-    spent: dict[tuple[Role, str], RoleRow] = {}
+    spent: dict[tuple[str, str, Billing], RoleRow] = {}
     for record in records:
-        for role, usage in record.usage.items():
-            row = spent.get((role, usage.model)) or RoleRow(role, usage.model, 0, 0, 0, 0.0)
-            spent[(role, usage.model)] = RoleRow(
-                role, usage.model, row.calls + usage.calls, row.prompt_tokens + usage.prompt_tokens,
-                row.completion_tokens + usage.completion_tokens, row.usd + usage.usd)
+        for key, usage in record.usage.items():
+            role = usage_role(key)
+            row = spent.get((role, usage.model, usage.billing)) or RoleRow(
+                role, usage.model, usage.billing, 0, 0, 0, 0.0
+            )
+            spent[(role, usage.model, usage.billing)] = RoleRow(
+                role,
+                usage.model,
+                usage.billing,
+                row.calls + usage.calls,
+                row.prompt_tokens + usage.prompt_tokens,
+                row.completion_tokens + usage.completion_tokens,
+                row.usd + usage.usd,
+            )
 
     by_pr: dict[int, list[RunRecord]] = defaultdict(list)
     for record in records:
         by_pr[record.pr_number].append(record)
 
     return Report(
-        runs=len(records), prs_reviewed=len({r.pr_number for r in reviewed}), skipped=outcomes["skipped"],
-        errors=outcomes["error"], posted_inline=sum(r.posted_inline for r in records),
-        incomplete=sum(1 for r in reviewed if r.incomplete), total_usd=sum(r.total_usd for r in records),
-        subscription_usd=sum(r.total_usd for r in records if r.billing == "subscription"),
+        runs=len(records),
+        prs_reviewed=len({r.pr_number for r in reviewed}),
+        skipped=outcomes["skipped"],
+        errors=outcomes["error"],
+        posted_inline=sum(r.posted_inline for r in records),
+        incomplete=sum(1 for r in reviewed if r.incomplete),
+        total_usd=sum(r.total_usd for r in records),
+        subscription_usd=sum(r.subscription_usd for r in records),
         roles=tuple(row for _, row in sorted(spent.items())),
         approvals=dict(sorted(Counter(r.approval_action for r in reviewed).items())),
         pull_requests=tuple(
-            PullRequestRow(number, len(runs), sum(r.posted_inline for r in runs), sum(r.total_usd for r in runs),
-                           _last_approval_action(runs))
-            for number, runs in sorted(by_pr.items())))
+            PullRequestRow(
+                number,
+                len(runs),
+                sum(r.posted_inline for r in runs),
+                sum(r.total_usd for r in runs),
+                _last_approval_action(runs),
+            )
+            for number, runs in sorted(by_pr.items())
+        ),
+    )
 
 
 def render_report(report: Report, *, repository: str, days: int, unreadable: int = 0, unsupported: int = 0) -> str:
     lines = [f"## Sift usage for {repository}, last {days} days", ""]
     if unreadable or unsupported:
-        lines += [f"Left out: {unreadable} unreadable record(s) and {unsupported} record(s) from another schema "
-                  "version.", ""]
+        lines += [
+            f"Left out: {unreadable} unreadable record(s) and {unsupported} record(s) from another schema version.",
+            "",
+        ]
     if not report.runs:
         return "\n".join(lines + ["No Sift runs in this period.", ""])
     lines += [
-        "| Totals | |", "|---|---:|",
+        "| Totals | |",
+        "|---|---:|",
         f"| Runs | {report.runs} |",
         f"| PRs reviewed | {report.prs_reviewed} |",
         f"| Skipped runs | {report.skipped} |",
@@ -164,27 +188,45 @@ def render_report(report: Report, *, repository: str, days: int, unreadable: int
         f"| Findings posted inline | {report.posted_inline} |",
         f"| Incomplete reviews | {report.incomplete} |",
         f"| Total cost | ${report.total_usd:.4f} |",
-        *([f"| of which {SUBSCRIPTION_NOTE} | ${report.subscription_usd:.4f} |"] if report.subscription_usd else []),
+        *([f"| Subscription cost, not billed | ${report.subscription_usd:.4f} |"] if report.subscription_usd else []),
         "",
     ]
     if report.roles:
-        lines += ["### Cost by role and model", "",
-                  "| Role | Model | Calls | Tokens in | Tokens out | Cost |", "|---|---|---:|---:|---:|---:|"]
-        lines += [f"| {r.role} | {r.model} | {r.calls} | {r.prompt_tokens:,} | {r.completion_tokens:,} "
-                  f"| ${r.usd:.4f} |" for r in report.roles]
+        lines += [
+            "### Cost by role and model",
+            "",
+            "| Role | Model | Billing | Calls | Tokens in | Tokens out | Cost |",
+            "|---|---|---|---:|---:|---:|---:|",
+        ]
+        lines += [
+            f"| {r.role} | {r.model} | {r.billing} | {r.calls} | {r.prompt_tokens:,} | {r.completion_tokens:,} "
+            f"| ${r.usd:.4f} |"
+            for r in report.roles
+        ]
         lines.append("")
     if report.approvals:
         lines += ["### Approval actions", "", "| Action | Reviews |", "|---|---:|"]
         lines += [f"| {action} | {count} |" for action, count in report.approvals.items()]
         lines.append("")
-    lines += ["### Pull requests", "", "| PR | Runs | Findings posted | Cost | Last approval action |",
-              "|---|---:|---:|---:|---|"]
-    lines += [f"| #{p.pr_number} | {p.runs} | {p.posted_inline} | ${p.usd:.4f} | {p.last_approval_action} |"
-              for p in report.pull_requests]
+    lines += [
+        "### Pull requests",
+        "",
+        "| PR | Runs | Findings posted | Cost | Last approval action |",
+        "|---|---:|---:|---:|---|",
+    ]
+    lines += [
+        f"| #{p.pr_number} | {p.runs} | {p.posted_inline} | ${p.usd:.4f} | {p.last_approval_action} |"
+        for p in report.pull_requests
+    ]
     return "\n".join(lines) + "\n"
 
 
 def build_report(gh: GitHub, *, repository: str, days: int, now: datetime) -> str:
     fetched = fetch_records(gh, now - timedelta(days=days))
-    return render_report(aggregate(fetched.records), repository=repository, days=days,
-                         unreadable=fetched.unreadable, unsupported=fetched.unsupported)
+    return render_report(
+        aggregate(fetched.records),
+        repository=repository,
+        days=days,
+        unreadable=fetched.unreadable,
+        unsupported=fetched.unsupported,
+    )

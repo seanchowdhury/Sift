@@ -38,6 +38,8 @@ DEFAULT_IGNORE = (
     "package-lock.json",
     "pnpm-lock.yaml",
     "go.sum",
+    "bun.lockb",
+    "npm-shrinkwrap.json",
     "dist/",
     "build/",
     "vendor/",
@@ -114,6 +116,19 @@ class ApprovalPolicy:
 @dataclass(frozen=True)
 class BudgetConfig:
     max_usd_per_review: float = 1.0
+    max_override_usd: float = 10.0
+
+    def limit(self, requested: float | None) -> float:
+        """The spend limit of one run: the configured one, or what a `--budget` asked for up to the override cap."""
+        return self.max_usd_per_review if requested is None else min(requested, self.max_override_usd)
+
+
+@dataclass(frozen=True)
+class ExplainConfig:
+    """Plain-English layers: on each finding (from the verifier's call) and a PR summary (one summarizer call)."""
+
+    findings: bool = True
+    summary: bool = True
 
 
 @dataclass(frozen=True)
@@ -129,6 +144,7 @@ class SiftConfig:
     approval: ApprovalPolicy = field(default_factory=ApprovalPolicy)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     check: CheckConfig = field(default_factory=CheckConfig)
+    explain: ExplainConfig = field(default_factory=ExplainConfig)
     guidance: str = ""
 
 
@@ -180,15 +196,20 @@ def _model(value: Any, where: str) -> str:
 def _parse_roles(raw: Mapping[str, Any]) -> Roles:
     section = _section(raw, "roles", {"finder", "verifier", "summarizer"})
     defaults = Roles()
-    return Roles(**{
-        name: _model(section[name], f"roles.{name}") if name in section else getattr(defaults, name)
-        for name in ("finder", "verifier", "summarizer")
-    })
+    return Roles(
+        **{
+            name: _model(section[name], f"roles.{name}") if name in section else getattr(defaults, name)
+            for name in ("finder", "verifier", "summarizer")
+        }
+    )
 
 
 def _parse_review(raw: Mapping[str, Any]) -> ReviewConfig:
-    s = _section(raw, "review", {"level", "max_inline_findings", "min_severity", "lenses", "enable",
-                                     "max_rule_findings", "rules_block"})
+    s = _section(
+        raw,
+        "review",
+        {"level", "max_inline_findings", "min_severity", "lenses", "enable", "max_rule_findings", "rules_block"},
+    )
     level = s.get("level", "standard")
     if level not in LEVELS:
         raise ConfigError(f"`review.level` must be one of: {', '.join(LEVELS)}")
@@ -224,8 +245,19 @@ def _parse_scope(raw: Mapping[str, Any]) -> ScopeConfig:
 
 
 def _parse_approval(raw: Mapping[str, Any]) -> ApprovalPolicy:
-    s = _section(raw, "approval", {"max_severity", "max_lines_changed", "allowed_paths", "protected_paths",
-                                   "allowed_authors", "required_labels", "reuse"})
+    s = _section(
+        raw,
+        "approval",
+        {
+            "max_severity",
+            "max_lines_changed",
+            "allowed_paths",
+            "protected_paths",
+            "allowed_authors",
+            "required_labels",
+            "reuse",
+        },
+    )
     reuse = s.get("reuse", DEFAULT_REUSE)
     if not isinstance(reuse, str):
         raise ConfigError("`approval.reuse` must be a string")
@@ -245,16 +277,32 @@ def _parse_approval(raw: Mapping[str, Any]) -> ApprovalPolicy:
     )
 
 
+def _usd(value: Any, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ConfigError(f"`{where}` must be a positive number")
+    return float(value)
+
+
 def _parse_budget(raw: Mapping[str, Any]) -> BudgetConfig:
-    usd = _section(raw, "budget", {"max_usd_per_review"}).get("max_usd_per_review", 1.0)
-    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or usd <= 0:
-        raise ConfigError("`budget.max_usd_per_review` must be a positive number")
-    return BudgetConfig(max_usd_per_review=float(usd))
+    s = _section(raw, "budget", {"max_usd_per_review", "max_override_usd"})
+    defaults = BudgetConfig()
+    return BudgetConfig(
+        max_usd_per_review=_usd(s.get("max_usd_per_review", defaults.max_usd_per_review), "budget.max_usd_per_review"),
+        max_override_usd=_usd(s.get("max_override_usd", defaults.max_override_usd), "budget.max_override_usd"),
+    )
 
 
 def _parse_check(raw: Mapping[str, Any]) -> CheckConfig:
     fail_on = _section(raw, "check", {"fail_on"}).get("fail_on", "blocker")
     return CheckConfig(fail_on=None if fail_on == "never" else _severity(fail_on, "check.fail_on"))
+
+
+def _parse_explain(raw: Mapping[str, Any]) -> ExplainConfig:
+    s = _section(raw, "explain", {"findings", "summary"})
+    return ExplainConfig(
+        findings=_bool(s.get("findings", True), "explain.findings"),
+        summary=_bool(s.get("summary", True), "explain.summary"),
+    )
 
 
 def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
@@ -269,7 +317,7 @@ def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
     raw = {} if raw is None else raw
     if not isinstance(raw, dict):
         raise ConfigError(f"{CONFIG_PATH} must be a mapping")
-    unknown = set(raw) - {"version", "roles", "review", "scope", "approval", "budget", "check"}
+    unknown = set(raw) - {"version", "roles", "review", "scope", "approval", "budget", "check", "explain"}
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(sorted(map(str, unknown)))}")
     if raw.get("version", 1) != 1:
@@ -281,5 +329,6 @@ def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
         approval=_parse_approval(raw),
         budget=_parse_budget(raw),
         check=_parse_check(raw),
+        explain=_parse_explain(raw),
         guidance=_HTML_COMMENT.sub("", guidance or "").strip(),
     )

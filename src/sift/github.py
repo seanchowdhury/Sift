@@ -36,9 +36,11 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
   }
 }
 """
-MINIMIZE_MUTATION = ("mutation($id: ID!, $classifier: ReportedContentClassifiers!) "
-                     "{ minimizeComment(input: {subjectId: $id, classifier: $classifier}) "
-                     "{ minimizedComment { isMinimized } } }")
+MINIMIZE_MUTATION = (
+    "mutation($id: ID!, $classifier: ReportedContentClassifiers!) "
+    "{ minimizeComment(input: {subjectId: $id, classifier: $classifier}) "
+    "{ minimizedComment { isMinimized } } }"
+)
 THREAD_MUTATION = "mutation($id: ID!) {{ {name}(input: {{threadId: $id}}) {{ thread {{ id isResolved }} }} }}"
 MAX_THREAD_PAGES = 30
 
@@ -61,8 +63,9 @@ class GitHub:
         )
 
     def _request(self, method: str, path: str, *, accept: str | None = None, **kwargs: Any) -> httpx.Response:
-        response = self._client.request(method, f"/repos/{self.repository}{path}",
-                                        headers={"Accept": accept} if accept else None, **kwargs)
+        response = self._client.request(
+            method, f"/repos/{self.repository}{path}", headers={"Accept": accept} if accept else None, **kwargs
+        )
         if response.status_code >= 400:
             try:
                 message = response.json().get("message", response.text)
@@ -124,13 +127,20 @@ class GitHub:
             additions=int(data.get("additions") or 0),
             deletions=int(data.get("deletions") or 0),
             url=data["html_url"],
+            title=str(data.get("title") or ""),
+            body=str(data.get("body") or ""),
         )
 
     def changed_files(self, number: int) -> list[ChangedFile]:
         return [
-            ChangedFile(path=f["filename"], status=f.get("status", "modified"),
-                        additions=int(f.get("additions") or 0), deletions=int(f.get("deletions") or 0),
-                        patch=f.get("patch"), previous_path=f.get("previous_filename"))
+            ChangedFile(
+                path=f["filename"],
+                status=f.get("status", "modified"),
+                additions=int(f.get("additions") or 0),
+                deletions=int(f.get("deletions") or 0),
+                patch=f.get("patch"),
+                previous_path=f.get("previous_filename"),
+            )
             for f in self._paginate(f"/pulls/{number}/files")
         ]
 
@@ -146,8 +156,7 @@ class GitHub:
             return None
         if data.get("encoding") == "base64" and data.get("content"):
             return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
-        return self._request("GET", f"/contents/{path}", params={"ref": ref},
-                             accept="application/vnd.github.raw").text
+        return self._request("GET", f"/contents/{path}", params={"ref": ref}, accept="application/vnd.github.raw").text
 
     def compare_diff(self, base: str, head: str) -> str | None:
         """Unified diff of `base...head` (against the merge base), or None when GitHub cannot produce it."""
@@ -173,8 +182,7 @@ class GitHub:
         threads: list[dict] = []
         after = None
         for _ in range(MAX_THREAD_PAGES):
-            data = self._graphql(REVIEW_THREADS_QUERY, {"owner": owner, "name": name, "number": number,
-                                                        "after": after})
+            data = self._graphql(REVIEW_THREADS_QUERY, {"owner": owner, "name": name, "number": number, "after": after})
             pull = (data.get("repository") or {}).get("pullRequest")
             if pull is None:
                 raise GitHubError(404, f"GraphQL: pull request {number} not found")
@@ -198,6 +206,27 @@ class GitHub:
     def reply_to_comment(self, number: int, comment_id: int, body: str) -> None:
         self._json("POST", f"/pulls/{number}/comments/{comment_id}/replies", json={"body": body})
 
+    def issue(self, number: int) -> tuple[str, str] | None:
+        """An issue's (title, body), or None when the number is not an issue in this repository."""
+        try:
+            data = self._json("GET", f"/issues/{number}")
+        except GitHubError as error:
+            if error.status in (404, 410):
+                return None
+            raise
+        if not isinstance(data, dict):
+            return None
+        return str(data.get("title") or ""), str(data.get("body") or "")
+
+    def issue_comments(self, number: int) -> list[dict]:
+        return list(self._paginate(f"/issues/{number}/comments"))
+
+    def create_issue_comment(self, number: int, body: str) -> None:
+        self._json("POST", f"/issues/{number}/comments", json={"body": body})
+
+    def update_issue_comment(self, comment_id: int, body: str) -> None:
+        self._json("PATCH", f"/issues/comments/{comment_id}", json={"body": body})
+
     def comment_reactions(self, comment_id: int) -> list[dict]:
         return list(self._paginate(f"/pulls/comments/{comment_id}/reactions", limit=200))
 
@@ -211,22 +240,29 @@ class GitHub:
             raise
         return data.get("role_name") or data.get("permission") or "none"
 
-    def create_review(self, number: int, *, commit_id: str, body: str, event: str,
-                      comments: list[dict]) -> dict:
+    def create_review(self, number: int, *, commit_id: str, body: str, event: str, comments: list[dict]) -> dict:
         payload: dict[str, Any] = {"commit_id": commit_id, "body": body, "event": event}
         if comments:
             payload["comments"] = comments
         return self._json("POST", f"/pulls/{number}/reviews", json=payload)
 
     def dismiss_review(self, number: int, review_id: int, message: str) -> None:
-        self._json("PUT", f"/pulls/{number}/reviews/{review_id}/dismissals",
-                   json={"message": message, "event": "DISMISS"})
+        self._json(
+            "PUT", f"/pulls/{number}/reviews/{review_id}/dismissals", json={"message": message, "event": "DISMISS"}
+        )
 
     def create_check_run(self, *, head_sha: str, name: str, conclusion: str, title: str, summary: str) -> dict:
-        return self._json("POST", "/check-runs", json={
-            "name": name, "head_sha": head_sha, "status": "completed", "conclusion": conclusion,
-            "output": {"title": title[:255], "summary": summary[:65000]},
-        })
+        return self._json(
+            "POST",
+            "/check-runs",
+            json={
+                "name": name,
+                "head_sha": head_sha,
+                "status": "completed",
+                "conclusion": conclusion,
+                "output": {"title": title[:255], "summary": summary[:65000]},
+            },
+        )
 
     def artifacts(self) -> Iterator[dict]:
         """The repository's workflow artifacts, newest first."""

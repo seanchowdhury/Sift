@@ -1,6 +1,6 @@
 # Role mappings the benchmark compares. Model ids are LiteLLM ids, as in .sift.yml.
 # Run a subset with `--only <name>`. The Gemini mappings need GEMINI_API_KEY, the OpenAI ones OPENAI_API_KEY.
-budget_usd_per_review: 0.5
+budget_usd_per_review: 1.0
 
 mappings:
   # This repository's own .sift.yml.
@@ -48,6 +48,11 @@ mappings:
   astra-opus:
     finder: openai/gpt-6.3-astra
     verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  # OpenAI's flagship as the finder, with a cheaper verifier.
+  astra-sonnet:
+    finder: openai/gpt-6.3-astra
+    verifier: anthropic/claude-sonnet-5-5
     summarizer: anthropic/claude-haiku-5-5
   # OpenAI's flagship as the verifier, behind the usual finder.
   sonnet-astra:

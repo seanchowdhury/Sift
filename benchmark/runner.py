@@ -2,7 +2,8 @@
 
 Sift runs unchanged except for two things the benchmark controls: the config comes from the mapping
 instead of the PR's base branch, and earlier reviews on the PR are hidden so every mapping starts clean.
-Nothing is posted. A pair whose file already exists is skipped, so an interrupted run resumes.
+Nothing is posted. A pair whose file already exists is not run again, so an interrupted run resumes. A pair
+Sift skipped is run again, because a skip did no work and a raised budget can change the answer.
 
     python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml --output results/
 """
@@ -206,7 +207,7 @@ async def run_all(
 
     async def one(mapping: RoleMap, case: Case) -> None:
         path = outcome_path(output, mapping, case)
-        if path.exists():
+        if path.exists() and not Outcome.from_json(path.read_text(encoding="utf-8")).skipped:
             return
         async with gate:
             if not cap.reserve(budget_usd):

@@ -84,7 +84,7 @@ runs:
         for agent in $AGENTS; do
           case "$agent" in
             claude-code) npm install --global @anthropic-ai/claude-code ;;
-            codex) npm install --global @openai/codex ;;
+            codex) npm install --global @openai/codex@0.177.3 ;;  # keep in step with codex-sandbox.yml, which proves this version's confinement
             *) echo "::error::unknown agent '$agent'; use claude-code or codex"; exit 1 ;;
           esac
         done

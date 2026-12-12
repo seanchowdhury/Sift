@@ -55,18 +55,27 @@ def format_dry_run(result: RunResult) -> str:
     assert result.review is not None and result.check is not None
     lines = [f"=== Review (event: {result.event}) ===", result.review.body]
     for comment in result.review.comments:
-        where = f"{comment.path}:{comment.start_line}-{comment.line}" if comment.start_line else \
-            f"{comment.path}:{comment.line}"
+        where = (
+            f"{comment.path}:{comment.start_line}-{comment.line}"
+            if comment.start_line
+            else f"{comment.path}:{comment.line}"
+        )
         lines += ["", f"--- inline comment on {where} ---", comment.body]
     lines += ["", "=== Earlier threads ===", *_thread_lines(result.plan)]
-    lines += ["", f"=== Approval decision ===\n{result.action}",
-              "", f"=== Check run ===\n{result.check.conclusion}: {result.check.summary}"]
+    lines += [
+        "",
+        f"=== Approval decision ===\n{result.action}",
+        "",
+        f"=== Check run ===\n{result.check.conclusion}: {result.check.summary}",
+    ]
     return "\n".join(lines) + "\n"
 
 
 def _thread_lines(plan: ThreadPlan) -> list[str]:
-    lines = [f"{'resolve' if isinstance(a, Resolve) else 'reopen'} {a.thread.path}:{a.thread.line}: {a.reply}"
-             for a in plan.actions]
+    lines = [
+        f"{'resolve' if isinstance(a, Resolve) else 'reopen'} {a.thread.path}:{a.thread.line}: {a.reply}"
+        for a in plan.actions
+    ]
     return lines + [f"{len(plan.still_open)} earlier finding(s) still open"]
 
 
@@ -93,8 +102,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="print the review and approval decision, post nothing")
     parser.add_argument("--version", action="version", version=f"sift {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="{report}")
-    report = commands.add_parser("report", help="add up the run records of the last few days",
-                                 description="Add up the run records Sift's action uploaded as artifacts.")
+    report = commands.add_parser(
+        "report",
+        help="add up the run records of the last few days",
+        description="Add up the run records Sift's action uploaded as artifacts.",
+    )
     report.add_argument("--repo", required=True, type=repository_name, help="owner/name of the repository")
     report.add_argument("--days", type=positive_int, default=7, help="how many days back to look (default 7)")
     report.add_argument("--output", type=Path, help="write the report to this file instead of printing it")
@@ -147,8 +159,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         name, path = env.get("GITHUB_EVENT_NAME"), env.get("GITHUB_EVENT_PATH")
         repository = env.get("GITHUB_REPOSITORY")
         if not (name and path and repository):
-            print("sift: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH and GITHUB_REPOSITORY are required "
-                  "(or pass --pr-url)", file=sys.stderr)
+            print(
+                "sift: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH and GITHUB_REPOSITORY are required (or pass --pr-url)",
+                file=sys.stderr,
+            )
             return 2
         parsed = parse_event(name, json.loads(Path(path).read_text(encoding="utf-8")))
         if isinstance(parsed, Ignored):
@@ -164,14 +178,24 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     )
     started_at = utc_now()
     try:
-        result = asyncio.run(run(GitHub(token, repository), trigger, settings,
-                                 model_factory=lambda budget: LiteLLMClient(budget)))
+        result = asyncio.run(
+            run(GitHub(token, repository), trigger, settings, model_factory=lambda budget: LiteLLMClient(budget))
+        )
     except Exception as error:
-        write_record(error_record(
-            sift_version=__version__, repository=repository, pr_number=trigger.pr_number,
-            trigger=trigger_kind(trigger), started_at=started_at.isoformat(timespec="seconds"),
-            finished_at=utc_now().isoformat(timespec="seconds"), mode=settings.mode, dry_run=args.dry_run,
-            error=error), env)
+        write_record(
+            error_record(
+                sift_version=__version__,
+                repository=repository,
+                pr_number=trigger.pr_number,
+                trigger=trigger_kind(trigger),
+                started_at=started_at.isoformat(timespec="seconds"),
+                finished_at=utc_now().isoformat(timespec="seconds"),
+                mode=settings.mode,
+                dry_run=args.dry_run,
+                error=error,
+            ),
+            env,
+        )
         raise
     record_file = write_record(result.record, env)
     if args.dry_run:

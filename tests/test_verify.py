@@ -5,23 +5,32 @@ from fakes import FakeModel, fixed, out_of_budget
 from sift.domain import Category, Confirmed, Rejected, Severity
 from sift.verify import parse_verdict, quote_in_file, verify_all
 
-FILE = "\n".join([
-    "import db",
-    "",
-    "def lookup(uid):",
-    "    query = f\"select * from t where id={uid}\"",
-    "    cursor.execute(query)",
-    "    return cursor.fetchall()",
-])
+FILE = "\n".join(
+    [
+        "import db",
+        "",
+        "def lookup(uid):",
+        '    query = f"select * from t where id={uid}"',
+        "    cursor.execute(query)",
+        "    return cursor.fetchall()",
+    ]
+)
 
-GOOD = {"verdict": "confirmed", "severity": "major", "category": "security", "confidence": 0.8,
-        "evidence": "cursor.execute(query)", "reason": "user input reaches the query"}
+GOOD = {
+    "verdict": "confirmed",
+    "severity": "major",
+    "category": "security",
+    "confidence": 0.8,
+    "evidence": "cursor.execute(query)",
+    "reason": "user input reaches the query",
+}
 
 
 def test_confirmed_with_a_real_quote_is_confirmed():
     verdict = parse_verdict(GOOD, FILE)
-    assert verdict == Confirmed(Severity.MAJOR, Category.SECURITY, 0.8, "cursor.execute(query)",
-                                "user input reaches the query")
+    assert verdict == Confirmed(
+        Severity.MAJOR, Category.SECURITY, 0.8, "cursor.execute(query)", "user input reaches the query"
+    )
 
 
 def test_fabricated_evidence_quote_becomes_rejected():
@@ -36,15 +45,18 @@ def test_quote_survives_whitespace_and_line_number_prefix():
     assert not quote_in_file("}", FILE)
 
 
-@pytest.mark.parametrize("answer, kind", [
-    ({**GOOD, "verdict": "refuted"}, "refuted"),
-    ({**GOOD, "verdict": "unsure"}, "unsure"),
-    ({**GOOD, "verdict": "maybe"}, "unsure"),
-    ({"reason": "no verdict"}, "unsure"),
-    ({**GOOD, "severity": "catastrophic"}, "error"),
-    ({**GOOD, "category": "vibes"}, "error"),
-    ({k: v for k, v in GOOD.items() if k != "evidence"}, "unsure"),
-])
+@pytest.mark.parametrize(
+    "answer, kind",
+    [
+        ({**GOOD, "verdict": "refuted"}, "refuted"),
+        ({**GOOD, "verdict": "unsure"}, "unsure"),
+        ({**GOOD, "verdict": "maybe"}, "unsure"),
+        ({"reason": "no verdict"}, "unsure"),
+        ({**GOOD, "severity": "catastrophic"}, "error"),
+        ({**GOOD, "category": "vibes"}, "error"),
+        ({k: v for k, v in GOOD.items() if k != "evidence"}, "unsure"),
+    ],
+)
 def test_everything_but_a_clean_confirmation_is_rejected(answer, kind):
     verdict = parse_verdict(answer, FILE)
     assert isinstance(verdict, Rejected) and verdict.kind == kind
@@ -72,7 +84,7 @@ async def test_verify_all_returns_one_result_per_candidate_in_order():
 async def test_prompt_carries_the_code_window_and_marks_inputs_untrusted():
     model = fixed(GOOD)
     await run_verify([make_candidate(start=5)], model)
-    (name, system, user), = model.calls
+    ((name, system, user),) = model.calls
     assert name == "v/m"
     assert "untrusted" in system
     assert "cursor.execute(query)" in user and "5 | " in user
@@ -83,7 +95,9 @@ async def test_candidates_outside_scope_or_the_file_never_reach_the_model():
     model = fixed(GOOD)
     results = await run_verify(
         [make_candidate("other.py"), make_candidate("app/gone.py"), make_candidate(start=99)],
-        model, reviewable=("app/db.py", "app/gone.py"))
+        model,
+        reviewable=("app/db.py", "app/gone.py"),
+    )
     assert [r.verdict.kind for r in results] == ["out_of_scope", "refuted", "refuted"]
     assert model.calls == []
 
@@ -101,8 +115,9 @@ async def test_unreadable_file_is_an_error_rejection():
     def read(path):
         raise OSError("disk")
 
-    results = await verify_all([make_candidate(start=5)], model="v/m", client=fixed(GOOD), read_file=read,
-                               reviewable={"app/db.py"})
+    results = await verify_all(
+        [make_candidate(start=5)], model="v/m", client=fixed(GOOD), read_file=read, reviewable={"app/db.py"}
+    )
     assert results[0].verdict.kind == "error"
 
 

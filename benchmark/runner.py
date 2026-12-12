@@ -72,11 +72,13 @@ def read_mappings(path: Path) -> tuple[list[RoleMap], float]:
 
 
 def config_text(mapping: RoleMap, budget_usd: float) -> str:
-    return yaml.safe_dump({
-        "version": 1,
-        "roles": {"finder": mapping.finder, "verifier": mapping.verifier, "summarizer": mapping.summarizer},
-        "budget": {"max_usd_per_review": budget_usd},
-    })
+    return yaml.safe_dump(
+        {
+            "version": 1,
+            "roles": {"finder": mapping.finder, "verifier": mapping.verifier, "summarizer": mapping.summarizer},
+            "budget": {"max_usd_per_review": budget_usd},
+        }
+    )
 
 
 def _location(v: Verified | Finding) -> Location:
@@ -87,20 +89,35 @@ def _location(v: Verified | Finding) -> Location:
 def to_outcome(mapping: RoleMap, case: Case, seconds: float, result: RunResult) -> Outcome:
     record = result.record
     candidates = tuple(
-        CandidateOut(_location(v), v.candidate.title, v.candidate.body,
-                     "confirmed" if isinstance(v.verdict, Confirmed) else v.verdict.kind)
-        for v in result.verified)
+        CandidateOut(
+            _location(v),
+            v.candidate.title,
+            v.candidate.body,
+            "confirmed" if isinstance(v.verdict, Confirmed) else v.verdict.kind,
+        )
+        for v in result.verified
+    )
     posted: tuple[PostedOut, ...] = ()
     if result.triage is not None:
         posted = tuple(
             PostedOut(_location(f), f.candidate.title, f.candidate.body, f.severity.label, inline)
-            for inline, group in ((True, result.triage.inline), (False, result.triage.summary)) for f in group)
+            for inline, group in ((True, result.triage.inline), (False, result.triage.summary))
+            for f in group
+        )
     return Outcome(
-        mapping=mapping.name, case=case.id, seconds=round(seconds, 1), error=None, skipped=result.skipped,
+        mapping=mapping.name,
+        case=case.id,
+        seconds=round(seconds, 1),
+        error=None,
+        skipped=result.skipped,
         incomplete=tuple(record.incomplete),
-        cost={role: RoleCost(u.model, u.calls, u.prompt_tokens, u.completion_tokens, round(u.usd, 6))
-              for role, u in record.usage.items()},
-        candidates=candidates, posted=posted)
+        cost={
+            role: RoleCost(u.model, u.calls, u.prompt_tokens, u.completion_tokens, round(u.usd, 6))
+            for role, u in record.usage.items()
+        },
+        candidates=candidates,
+        posted=posted,
+    )
 
 
 async def review(mapping: RoleMap, case: Case, token: str, budget_usd: float) -> Outcome:
@@ -111,12 +128,25 @@ async def review(mapping: RoleMap, case: Case, token: str, budget_usd: float) ->
     settings = Settings(mode=Mode.OFF, bot_login="sift-benchmark[bot]", github_token=token, dry_run=True)
     started = time.monotonic()
     try:
-        result = await run(gh, Trigger(pr_number=int(m["number"]), manual=True), settings,
-                           model_factory=lambda budget: LiteLLMClient(budget))
+        result = await run(
+            gh,
+            Trigger(pr_number=int(m["number"]), manual=True),
+            settings,
+            model_factory=lambda budget: LiteLLMClient(budget),
+        )
     except Exception as error:  # a crash is a result: it counts as every issue missed
         log.exception("%s on %s failed", mapping.name, case.id)
-        return Outcome(mapping.name, case.id, round(time.monotonic() - started, 1), f"{type(error).__name__}: {error}",
-                       None, (), {}, (), ())
+        return Outcome(
+            mapping.name,
+            case.id,
+            round(time.monotonic() - started, 1),
+            f"{type(error).__name__}: {error}",
+            None,
+            (),
+            {},
+            (),
+            (),
+        )
     return to_outcome(mapping, case, time.monotonic() - started, result)
 
 
@@ -150,8 +180,15 @@ class SpendCap:
         self.spent_usd += actual_usd
 
 
-async def run_all(mappings: Sequence[RoleMap], cases: Sequence[Case], output: Path, token: str, budget_usd: float,
-                  jobs: int, cap: SpendCap) -> None:
+async def run_all(
+    mappings: Sequence[RoleMap],
+    cases: Sequence[Case],
+    output: Path,
+    token: str,
+    budget_usd: float,
+    jobs: int,
+    cap: SpendCap,
+) -> None:
     gate = asyncio.Semaphore(jobs)
 
     async def one(mapping: RoleMap, case: Case) -> None:
@@ -179,8 +216,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--only", action="append", help="run only this mapping (repeatable)")
     parser.add_argument("--limit", type=int, help="run only the first N cases")
     parser.add_argument("--jobs", type=int, default=3, help="reviews running at once")
-    parser.add_argument("--max-usd", type=float, required=True,
-                        help="stop starting reviews before this run's review spend could pass this many USD")
+    parser.add_argument(
+        "--max-usd",
+        type=float,
+        required=True,
+        help="stop starting reviews before this run's review spend could pass this many USD",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s %(message)s")
 
@@ -190,7 +231,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if unknown:
             parser.error(f"unknown mapping(s): {', '.join(sorted(unknown))}")
         mappings = [m for m in mappings if m.name in args.only]
-    cases = read_cases(args.cases)[:args.limit]
+    cases = read_cases(args.cases)[: args.limit]
     cap = SpendCap(args.max_usd)
     asyncio.run(run_all(mappings, cases, args.output, os.environ["GITHUB_TOKEN"], budget_usd, args.jobs, cap))
     print(f"review spend this run: ${cap.spent_usd:.2f} of ${args.max_usd:.2f}", flush=True)

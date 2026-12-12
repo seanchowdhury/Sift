@@ -51,9 +51,17 @@ class PolicyResult:
     reasons: tuple[str, ...]
 
 
-def evaluate_policy(pr: PullRequestFacts, files: Sequence[str], triage: Triage, policy: ApprovalPolicy,
-                    bot_login: str, coverage: Coverage,
-                    still_open: Mapping[str, Severity] | None = None, *, rules_block: bool = False) -> PolicyResult:
+def evaluate_policy(
+    pr: PullRequestFacts,
+    files: Sequence[str],
+    triage: Triage,
+    policy: ApprovalPolicy,
+    bot_login: str,
+    coverage: Coverage,
+    still_open: Mapping[str, Severity] | None = None,
+    *,
+    rules_block: bool = False,
+) -> PolicyResult:
     """`still_open` maps the fingerprint of each earlier finding that is still open and can block to its severity.
 
     Findings the finder raised again this run join it, with their fresh severity. Each fingerprint counts once.
@@ -63,8 +71,9 @@ def evaluate_policy(pr: PullRequestFacts, files: Sequence[str], triage: Triage, 
 
     earlier = {**(still_open or {}), **{f.fingerprint: f.severity for f in triage.carried if f.blocks(rules_block)}}
     earlier_blocking = sum(severity >= policy.max_severity for severity in earlier.values())
-    new_blocking = sum(f.blocks(rules_block) and f.severity >= policy.max_severity
-                       for f in triage.inline + triage.summary)
+    new_blocking = sum(
+        f.blocks(rules_block) and f.severity >= policy.max_severity for f in triage.inline + triage.summary
+    )
     if new_blocking + earlier_blocking:
         note = f" ({earlier_blocking} still open from an earlier review)" if earlier_blocking else ""
         reasons.append(f"{new_blocking + earlier_blocking} finding(s) at {policy.max_severity.label} or above{note}")
@@ -111,9 +120,7 @@ class Intent(IntEnum):
         try:
             return cls[value.strip().upper()]
         except KeyError:
-            raise ValueError(
-                f"unknown intent {value!r}; use identical, same_intent, small_extension or new"
-            ) from None
+            raise ValueError(f"unknown intent {value!r}; use identical, same_intent, small_extension or new") from None
 
 
 @dataclass(frozen=True)
@@ -253,7 +260,8 @@ def find_prior(reviews: Sequence[Mapping], bot_login: str) -> PriorApproval | No
     )
     withdrawn = {int(m.group(1)) for r in mine for m in WITHDRAWN_MARKER.finditer(r.get("body") or "")}
     approvals = [
-        (r, m) for r in mine
+        (r, m)
+        for r in mine
         if r.get("state") in ("APPROVED", "DISMISSED") and (m := APPROVAL_MARKER.search(r.get("body") or ""))
     ]
     if not approvals:
@@ -319,16 +327,17 @@ def decide(mode: Mode, policy: PolicyResult, prior: PriorApproval | None, reuse:
     if prior is None:
         return Approve("the policy passes") if policy.passed else WouldNotApprove(policy.reasons)
     if prior.state == "withdrawn":
-        return WouldNotApprove(("Sift withdrew its earlier approval; a person must approve this PR",)
-                               + policy.reasons)
+        return WouldNotApprove(("Sift withdrew its earlier approval; a person must approve this PR",) + policy.reasons)
     if reuse is None:
         return Dismiss(prior.review_id, "the earlier approval could not be checked against this push")
     if not reuse.commit_present:
         return Dismiss(prior.review_id, "the approved commit is no longer part of this PR")
     if reuse.allowed:
         return KeepApproval(f"the earlier approval still holds (change is {reuse.intent.name.lower()})")
-    return Dismiss(prior.review_id, f"the new changes are not covered by the earlier approval "
-                                    f"(change is {reuse.intent.name.lower()})")
+    return Dismiss(
+        prior.review_id,
+        f"the new changes are not covered by the earlier approval (change is {reuse.intent.name.lower()})",
+    )
 
 
 MAX_INTENT_DIFF_CHARS = 60_000
@@ -360,12 +369,20 @@ def parse_intent(answer: Mapping | None) -> Intent:
 
 
 def intent_prompt(earlier_pr_diff: str, delta_diff: str) -> str:
-    return (f"Diff of the whole PR at the older state:\n{earlier_pr_diff}\n\n"
-            f"Diff of what changed since the older state:\n{delta_diff}")
+    return (
+        f"Diff of the whole PR at the older state:\n{earlier_pr_diff}\n\n"
+        f"Diff of what changed since the older state:\n{delta_diff}"
+    )
 
 
-async def classify_intent(client: ModelClient, model: str, *, earlier_pr_diff: str | None,
-                          head_pr_diff: str | None, fetch_delta: Callable[[], str | None]) -> Intent:
+async def classify_intent(
+    client: ModelClient,
+    model: str,
+    *,
+    earlier_pr_diff: str | None,
+    head_pr_diff: str | None,
+    fetch_delta: Callable[[], str | None],
+) -> Intent:
     """Classify a push from diffs only. The PR title, body and commit messages are never sent."""
     if earlier_pr_diff is None or head_pr_diff is None:
         return Intent.NEW
@@ -375,8 +392,9 @@ async def classify_intent(client: ModelClient, model: str, *, earlier_pr_diff: s
     if delta is None or max(len(earlier_pr_diff), len(delta)) > MAX_INTENT_DIFF_CHARS:
         return Intent.NEW
     try:
-        return parse_intent(await client.complete_json("summarizer", model, INTENT_SYSTEM,
-                                                       intent_prompt(earlier_pr_diff, delta)))
+        return parse_intent(
+            await client.complete_json("summarizer", model, INTENT_SYSTEM, intent_prompt(earlier_pr_diff, delta))
+        )
     except Exception as error:
         log.warning("intent check failed, treating the push as new: %s", error)
         return Intent.NEW

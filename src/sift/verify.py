@@ -116,14 +116,25 @@ def parse_verdict(answer: Mapping, file_text: str, guidance: str = "") -> Verdic
         confidence = min(1.0, max(0.0, float(answer.get("confidence"))))
     except (TypeError, ValueError):
         confidence = 0.5
-    return Confirmed(severity=severity, category=category, confidence=confidence,
-                     evidence=evidence.strip(), reason=reason,
-                     rule=rule if category is Category.RULE else None)
+    return Confirmed(
+        severity=severity,
+        category=category,
+        confidence=confidence,
+        evidence=evidence.strip(),
+        reason=reason,
+        rule=rule if category is Category.RULE else None,
+    )
 
 
-async def verify_all(candidates: Sequence[Candidate], *, model: str, client: ModelClient,
-                     read_file: Callable[[str], str | None], reviewable: Collection[str],
-                     guidance: str = "") -> list[Verified]:
+async def verify_all(
+    candidates: Sequence[Candidate],
+    *,
+    model: str,
+    client: ModelClient,
+    read_file: Callable[[str], str | None],
+    reviewable: Collection[str],
+    guidance: str = "",
+) -> list[Verified]:
     """Return one `Verified` per candidate, in order. Callers keep the `Confirmed` ones."""
     semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
 

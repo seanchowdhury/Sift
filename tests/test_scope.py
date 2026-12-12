@@ -47,8 +47,9 @@ def test_pr_with_only_ignored_or_deleted_files_is_skipped():
 
 
 def test_custom_ignore_patterns_apply():
-    decision = decide_scope(make_pr(), [make_file("docs/a.md"), make_file("src/a.py")],
-                            ScopeConfig(ignore=("docs/**",)))
+    decision = decide_scope(
+        make_pr(), [make_file("docs/a.md"), make_file("src/a.py")], ScopeConfig(ignore=("docs/**",))
+    )
     assert [f.path for f in decision.files] == ["src/a.py"]
 
 

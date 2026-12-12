@@ -19,11 +19,19 @@ def gh():
 
 def test_pull_request_maps_the_fields_sift_needs(gh):
     client, mock = gh
-    mock.get(f"/repos/{REPO}/pulls/7").respond(json={
-        "title": "T", "user": {"login": "dependabot[bot]", "type": "Bot"}, "draft": True,
-        "base": {"sha": "b1", "repo": {"full_name": REPO}}, "head": {"sha": "h1", "repo": None},
-        "labels": [{"name": "ready"}], "additions": 3, "deletions": 4,
-        "html_url": "https://github.com/acme/widgets/pull/7"})
+    mock.get(f"/repos/{REPO}/pulls/7").respond(
+        json={
+            "title": "T",
+            "user": {"login": "dependabot[bot]", "type": "Bot"},
+            "draft": True,
+            "base": {"sha": "b1", "repo": {"full_name": REPO}},
+            "head": {"sha": "h1", "repo": None},
+            "labels": [{"name": "ready"}],
+            "additions": 3,
+            "deletions": 4,
+            "html_url": "https://github.com/acme/widgets/pull/7",
+        }
+    )
     pr = client.pull_request(7)
     assert (pr.author, pr.author_is_bot, pr.draft) == ("dependabot[bot]", True, True)
     assert (pr.labels, pr.lines_changed) == (("ready",), 7)
@@ -40,16 +48,19 @@ def test_requests_are_authenticated(gh):
 def test_lists_are_paginated_until_a_short_page(gh):
     client, mock = gh
     route = mock.get(f"/repos/{REPO}/pulls/1/comments")
-    route.side_effect = [httpx.Response(200, json=[{"id": i} for i in range(100)]),
-                         httpx.Response(200, json=[{"id": 100}])]
+    route.side_effect = [
+        httpx.Response(200, json=[{"id": i} for i in range(100)]),
+        httpx.Response(200, json=[{"id": 100}]),
+    ]
     assert len(client.review_comments(1)) == 101
     assert [c.request.url.params["page"] for c in route.calls] == ["1", "2"]
 
 
 def test_file_text_decodes_base64_and_returns_none_for_404(gh):
     client, mock = gh
-    mock.get(f"/repos/{REPO}/contents/a.py").respond(json={
-        "type": "file", "encoding": "base64", "content": base64.b64encode(b"print('hi')\n").decode()})
+    mock.get(f"/repos/{REPO}/contents/a.py").respond(
+        json={"type": "file", "encoding": "base64", "content": base64.b64encode(b"print('hi')\n").decode()}
+    )
     mock.get(f"/repos/{REPO}/contents/missing.py").respond(404, json={"message": "Not Found"})
     assert client.file_text("a.py", "sha") == "print('hi')\n"
     assert client.file_text("missing.py", "sha") is None
@@ -67,7 +78,8 @@ def test_compare_diff_asks_for_the_diff_media_type_and_maps_unavailable_to_none(
 def test_permission_reads_the_role_name_and_unknown_user_is_none(gh):
     client, mock = gh
     mock.get(f"/repos/{REPO}/collaborators/alice/permission").respond(
-        json={"role_name": "maintain", "permission": "write"})
+        json={"role_name": "maintain", "permission": "write"}
+    )
     mock.get(f"/repos/{REPO}/collaborators/ghost/permission").respond(404, json={"message": "x"})
     assert client.permission("alice") == "maintain" and client.permission("ghost") == "none"
 
@@ -77,7 +89,11 @@ def test_create_review_sends_commit_event_and_comments(gh):
     route = mock.post(f"/repos/{REPO}/pulls/7/reviews").respond(json={"id": 1})
     client.create_review(7, commit_id="h1", body="b", event="COMMENT", comments=[{"path": "a", "line": 1, "body": "c"}])
     assert json.loads(route.calls[0].request.content) == {
-        "commit_id": "h1", "body": "b", "event": "COMMENT", "comments": [{"path": "a", "line": 1, "body": "c"}]}
+        "commit_id": "h1",
+        "body": "b",
+        "event": "COMMENT",
+        "comments": [{"path": "a", "line": 1, "body": "c"}],
+    }
 
 
 def test_create_check_run_is_completed_and_named(gh):
@@ -104,21 +120,39 @@ def test_dismiss_review_uses_the_dismissals_endpoint(gh):
 
 
 def graphql_page(nodes, *, more=False, cursor=None):
-    return {"data": {"repository": {"pullRequest": {"reviewThreads": {
-        "pageInfo": {"hasNextPage": more, "endCursor": cursor}, "nodes": nodes}}}}}
+    return {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "reviewThreads": {"pageInfo": {"hasNextPage": more, "endCursor": cursor}, "nodes": nodes}
+                }
+            }
+        }
+    }
 
 
 def test_review_threads_queries_the_first_comment_and_follows_the_cursor(gh):
     client, mock = gh
     route = mock.post("/graphql")
-    route.side_effect = [httpx.Response(200, json=graphql_page([{"id": "T1"}], more=True, cursor="c1")),
-                         httpx.Response(200, json=graphql_page([{"id": "T2"}]))]
+    route.side_effect = [
+        httpx.Response(200, json=graphql_page([{"id": "T1"}], more=True, cursor="c1")),
+        httpx.Response(200, json=graphql_page([{"id": "T2"}])),
+    ]
     assert [t["id"] for t in client.review_threads(7)] == ["T1", "T2"]
     first, second = (json.loads(call.request.content) for call in route.calls)
     assert first["variables"] == {"owner": "acme", "name": "widgets", "number": 7, "after": None}
     assert second["variables"]["after"] == "c1"
-    for field in ("reviewThreads(first: 100", "isResolved", "isOutdated", "originalLine", "resolvedBy { login }",
-                  "comments(first: 1)", "databaseId", "diffHunk", "originalCommit { oid }"):
+    for field in (
+        "reviewThreads(first: 100",
+        "isResolved",
+        "isOutdated",
+        "originalLine",
+        "resolvedBy { login }",
+        "comments(first: 1)",
+        "databaseId",
+        "diffHunk",
+        "originalCommit { oid }",
+    ):
         assert field in first["query"]
     assert route.calls[0].request.headers["Authorization"] == "Bearer tok"
 
@@ -133,8 +167,10 @@ def test_graphql_errors_in_a_200_answer_raise(gh):
 def test_a_missing_pull_request_and_http_errors_raise(gh):
     client, mock = gh
     route = mock.post("/graphql")
-    route.side_effect = [httpx.Response(200, json={"data": {"repository": {"pullRequest": None}}}),
-                         httpx.Response(502, text="bad gateway")]
+    route.side_effect = [
+        httpx.Response(200, json={"data": {"repository": {"pullRequest": None}}}),
+        httpx.Response(502, text="bad gateway"),
+    ]
     with pytest.raises(GitHubError, match="not found"):
         client.review_threads(7)
     with pytest.raises(GitHubError) as caught:

@@ -64,14 +64,16 @@ def parse_candidates(data: object, lens: str) -> list[Candidate]:
         except ValueError:
             continue
         suggestion = issue.get("improved_code")
-        candidates.append(Candidate(
-            span=span,
-            title=str(issue.get("issue_header") or "Issue").strip(),
-            body=body,
-            lens=lens,
-            finder_confidence=_int_or_none(issue.get("confidence")),
-            suggestion=suggestion.strip("\n") if isinstance(suggestion, str) and suggestion.strip() else None,
-        ))
+        candidates.append(
+            Candidate(
+                span=span,
+                title=str(issue.get("issue_header") or "Issue").strip(),
+                body=body,
+                lens=lens,
+                finder_confidence=_int_or_none(issue.get("confidence")),
+                suggestion=suggestion.strip("\n") if isinstance(suggestion, str) and suggestion.strip() else None,
+            )
+        )
     return candidates
 
 
@@ -95,37 +97,50 @@ class PrAgentHarness:
     name: str = "pr-agent"
 
     @classmethod
-    def for_config(cls, config: SiftConfig, github_token: str, *, runner: Runner = subprocess_runner,
-                   base_env: Mapping[str, str] | None = None) -> PrAgentHarness:
-        return cls(config.roles.finder, MAX_FINDINGS_PER_PASS[config.review.level], github_token,
-                   os.environ if base_env is None else base_env, runner)
+    def for_config(
+        cls,
+        config: SiftConfig,
+        github_token: str,
+        *,
+        runner: Runner = subprocess_runner,
+        base_env: Mapping[str, str] | None = None,
+    ) -> PrAgentHarness:
+        return cls(
+            config.roles.finder,
+            MAX_FINDINGS_PER_PASS[config.review.level],
+            github_token,
+            os.environ if base_env is None else base_env,
+            runner,
+        )
 
     def env(self, task: ReviewTask) -> dict[str, str]:
         """PR-Agent settings for one task, as `SECTION__KEY` environment variables."""
         env = dict(self.base_env)
-        env.update({
-            "CONFIG__GIT_PROVIDER": "github",
-            "CONFIG__MODEL": self.model,
-            "CONFIG__FALLBACK_MODELS": "[]",
-            "CONFIG__PUBLISH_OUTPUT": "false",
-            "CONFIG__PUBLISH_OUTPUT_PROGRESS": "false",
-            "CONFIG__USE_REPO_SETTINGS_FILE": "false",
-            "CONFIG__USE_GLOBAL_SETTINGS_FILE": "false",
-            "CONFIG__ENABLE_AUTO_APPROVAL": "false",
-            "GITHUB__DEPLOYMENT_TYPE": "user",
-            "GITHUB__USER_TOKEN": self.github_token,
-            "PR_REVIEWER__PERSISTENT_FINDING_STATE": "false",
-            "PR_REVIEWER__MIN_FINDING_CONFIDENCE": "1",
-            "PR_REVIEWER__EXTRA_INSTRUCTIONS": instructions(task),
-            "PR_REVIEWER__NUM_MAX_FINDINGS": str(self.max_findings),
-            "PR_REVIEWER__INLINE_KEY_ISSUES": "false",
-            "PR_REVIEWER__REQUIRE_TESTS_REVIEW": "false",
-            "PR_REVIEWER__REQUIRE_ESTIMATE_EFFORT_TO_REVIEW": "false",
-            "PR_REVIEWER__REQUIRE_SECURITY_REVIEW": "false",
-            "PR_REVIEWER__REQUIRE_TICKET_ANALYSIS_REVIEW": "false",
-            "PR_REVIEWER__ENABLE_REVIEW_LABELS_EFFORT": "false",
-            "PR_REVIEWER__ENABLE_REVIEW_LABELS_SECURITY": "false",
-        })
+        env.update(
+            {
+                "CONFIG__GIT_PROVIDER": "github",
+                "CONFIG__MODEL": self.model,
+                "CONFIG__FALLBACK_MODELS": "[]",
+                "CONFIG__PUBLISH_OUTPUT": "false",
+                "CONFIG__PUBLISH_OUTPUT_PROGRESS": "false",
+                "CONFIG__USE_REPO_SETTINGS_FILE": "false",
+                "CONFIG__USE_GLOBAL_SETTINGS_FILE": "false",
+                "CONFIG__ENABLE_AUTO_APPROVAL": "false",
+                "GITHUB__DEPLOYMENT_TYPE": "user",
+                "GITHUB__USER_TOKEN": self.github_token,
+                "PR_REVIEWER__PERSISTENT_FINDING_STATE": "false",
+                "PR_REVIEWER__MIN_FINDING_CONFIDENCE": "1",
+                "PR_REVIEWER__EXTRA_INSTRUCTIONS": instructions(task),
+                "PR_REVIEWER__NUM_MAX_FINDINGS": str(self.max_findings),
+                "PR_REVIEWER__INLINE_KEY_ISSUES": "false",
+                "PR_REVIEWER__REQUIRE_TESTS_REVIEW": "false",
+                "PR_REVIEWER__REQUIRE_ESTIMATE_EFFORT_TO_REVIEW": "false",
+                "PR_REVIEWER__REQUIRE_SECURITY_REVIEW": "false",
+                "PR_REVIEWER__REQUIRE_TICKET_ANALYSIS_REVIEW": "false",
+                "PR_REVIEWER__ENABLE_REVIEW_LABELS_EFFORT": "false",
+                "PR_REVIEWER__ENABLE_REVIEW_LABELS_SECURITY": "false",
+            }
+        )
         if self.base_env.get("ANTHROPIC_API_KEY"):
             env["ANTHROPIC__KEY"] = self.base_env["ANTHROPIC_API_KEY"]
         if self.base_env.get("GEMINI_API_KEY"):
@@ -138,8 +153,7 @@ class PrAgentHarness:
 
         with tempfile.TemporaryDirectory(prefix="sift-") as tmp:
             out = Path(tmp) / "review.json"
-            argv = [sys.executable, "-m", "pr_agent.cli", "--pr_url", task.pr_url, "--json-output", str(out),
-                    "review"]
+            argv = [sys.executable, "-m", "pr_agent.cli", "--pr_url", task.pr_url, "--json-output", str(out), "review"]
             try:
                 code = await asyncio.wait_for(self.runner(argv, self.env(task)), task.timeout_s)
             except TimeoutError:
@@ -163,8 +177,12 @@ class PrAgentHarness:
             candidates=tuple(parse_candidates(data, task.name)),
             completed=True,
             failed_chunks=bool(_int_or_none(coverage.get("failed_chunks"))),
-            unreviewed_files=frozenset(p for key in ("files_not_reviewed", "files_partially_reviewed")
-                                       for p in _list(coverage.get(key)) if isinstance(p, str)),
+            unreviewed_files=frozenset(
+                p
+                for key in ("files_not_reviewed", "files_partially_reviewed")
+                for p in _list(coverage.get(key))
+                if isinstance(p, str)
+            ),
             prompt_tokens=_int_or_none(usage.get("prompt_tokens")) or 0,
             completion_tokens=_int_or_none(usage.get("completion_tokens")) or 0,
         )
@@ -180,8 +198,14 @@ def instructions(task: ReviewTask) -> str:
     return "\n\n".join(parts)
 
 
-async def find(pr_url: str, config: SiftConfig, github_token: str, *, runner: Runner = subprocess_runner,
-               base_env: Mapping[str, str] | None = None) -> FinderResult:
+async def find(
+    pr_url: str,
+    config: SiftConfig,
+    github_token: str,
+    *,
+    runner: Runner = subprocess_runner,
+    base_env: Mapping[str, str] | None = None,
+) -> FinderResult:
     """Run every planned task through PR-Agent in parallel and collect what they found."""
     harness = PrAgentHarness.for_config(config, github_token, runner=runner, base_env=base_env)
     return await orchestrate(plan_tasks(config, pr_url), harness)

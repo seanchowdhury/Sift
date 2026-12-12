@@ -17,8 +17,9 @@ class ScopeDecision:
     files: tuple[ChangedFile, ...] = ()
 
 
-def decide_scope(pr: PullRequestFacts, files: Sequence[ChangedFile], scope: ScopeConfig, *,
-                 manual: bool = False) -> ScopeDecision:
+def decide_scope(
+    pr: PullRequestFacts, files: Sequence[ChangedFile], scope: ScopeConfig, *, manual: bool = False
+) -> ScopeDecision:
     """`manual` is a `/sift review` comment: it overrides the draft and author skips, not the fork skip."""
     if pr.is_fork:
         return ScopeDecision(False, "fork PRs are skipped: repository secrets are not available to them")
@@ -34,6 +35,9 @@ def decide_scope(pr: PullRequestFacts, files: Sequence[ChangedFile], scope: Scop
     if not kept:
         return ScopeDecision(False, "every changed file is ignored, generated or deleted")
     if len(kept) > scope.max_files:
-        return ScopeDecision(False, f"{len(kept)} reviewable files is over scope.max_files ({scope.max_files}); "
-                                    "split the PR or raise the limit")
+        return ScopeDecision(
+            False,
+            f"{len(kept)} reviewable files is over scope.max_files ({scope.max_files}); "
+            "split the PR or raise the limit",
+        )
     return ScopeDecision(True, "ok", kept)

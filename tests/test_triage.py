@@ -76,10 +76,18 @@ def test_duplicates_with_the_same_evidence_merge_and_record_the_other_lens():
 
 def test_similar_text_on_nearby_lines_merges_but_distant_lines_do_not():
     text = dict(title="Unchecked null dereference", body="The returned user may be null and is dereferenced")
-    near = triage([make_verified(start=10, evidence="a = 1", **text),
-                   make_verified(start=11, evidence="b = 2", **text)], REVIEW, set(), set())
-    far = triage([make_verified(start=10, evidence="a = 1", **text),
-                  make_verified(start=80, evidence="b = 2", **text)], REVIEW, set(), set())
+    near = triage(
+        [make_verified(start=10, evidence="a = 1", **text), make_verified(start=11, evidence="b = 2", **text)],
+        REVIEW,
+        set(),
+        set(),
+    )
+    far = triage(
+        [make_verified(start=10, evidence="a = 1", **text), make_verified(start=80, evidence="b = 2", **text)],
+        REVIEW,
+        set(),
+        set(),
+    )
     assert len(near.inline) == 1 and len(far.inline) == 2
 
 

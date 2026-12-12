@@ -25,14 +25,31 @@ FP = "aaaaaaaaaaaa"
 
 
 def thread(state="open", *, fingerprint=FP, thread_id="T1", severity=Severity.MAJOR, line=5) -> EarlierThread:
-    return EarlierThread(thread_id, 11, fingerprint, severity, "app/db.py", line, "c" * 40,
-                         "**Major** · Bug\n\nThe query is built from user input.", "@@ -1 +1 @@\n+old()", state)
+    return EarlierThread(
+        thread_id,
+        11,
+        fingerprint,
+        severity,
+        "app/db.py",
+        line,
+        "c" * 40,
+        "**Major** · Bug\n\nThe query is built from user input.",
+        "@@ -1 +1 @@\n+old()",
+        state,
+    )
 
 
 def raw_thread(body: str, **overrides) -> dict:
     node = {"databaseId": 11, "body": body, "diffHunk": "@@ -1 +1 @@\n+x", "originalCommit": {"oid": "c" * 40}}
-    return {"id": "T1", "isResolved": False, "isOutdated": False, "path": "app/db.py", "line": 8,
-            "originalLine": 5, "comments": {"nodes": [node]}} | overrides
+    return {
+        "id": "T1",
+        "isResolved": False,
+        "isOutdated": False,
+        "path": "app/db.py",
+        "line": 8,
+        "originalLine": 5,
+        "comments": {"nodes": [node]},
+    } | overrides
 
 
 SIFT_BODY = finding_text(make_finding(Severity.MINOR), dismissible=True) + "\n" + fingerprint_marker(FP)
@@ -43,16 +60,25 @@ class TestReadingAThread:
         earlier = earlier_thread(raw_thread(SIFT_BODY), "open")
         assert earlier is not None
         assert (earlier.fingerprint, earlier.severity, earlier.line, earlier.commit) == (
-            FP, Severity.MINOR, 8, "c" * 40)
+            FP,
+            Severity.MINOR,
+            8,
+            "c" * 40,
+        )
         assert "<!--" not in earlier.finding_text and earlier.finding_text.startswith("**Minor** · Bug")
         assert earlier.diff_hunk.endswith("+x") and earlier.state == "open"
 
     def test_an_outdated_thread_uses_the_line_it_was_made_on(self):
         assert earlier_thread(raw_thread(SIFT_BODY, isOutdated=True, line=None), "open").line == 5
 
-    @pytest.mark.parametrize("body", ["Badge missing\n" + fingerprint_marker(FP),
-                                      "**Cosmic** · Bug\n" + fingerprint_marker(FP),
-                                      "major · Bug\n" + fingerprint_marker(FP)])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Badge missing\n" + fingerprint_marker(FP),
+            "**Cosmic** · Bug\n" + fingerprint_marker(FP),
+            "major · Bug\n" + fingerprint_marker(FP),
+        ],
+    )
     def test_an_unreadable_badge_counts_as_a_blocker(self, body):
         assert earlier_thread(raw_thread(body), "open").severity is Severity.BLOCKER
 
@@ -72,8 +98,9 @@ class TestRecheckAnswer:
         assert isinstance(parse_recheck({"status": "fixed", "reason": "ok"}, self.FILE), Unclear)
 
     def test_present_unsure_and_nonsense(self):
-        assert parse_recheck({"status": "present", "reason": "still concatenated"}, self.FILE) == \
-            StillPresent("still concatenated")
+        assert parse_recheck({"status": "present", "reason": "still concatenated"}, self.FILE) == StillPresent(
+            "still concatenated"
+        )
         assert isinstance(parse_recheck({"status": "unsure"}, self.FILE), Unclear)
         assert isinstance(parse_recheck({"status": "maybe"}, self.FILE), Unclear)
         assert isinstance(parse_recheck({}, self.FILE), Unclear)
@@ -94,8 +121,10 @@ class TestPrompt:
 
 
 def test_diff_files_lists_old_and_new_paths():
-    diff = ("diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n"
-            "diff --git a/old/name.py b/new/name.py\nsimilarity index 90%\n")
+    diff = (
+        "diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n"
+        "diff --git a/old/name.py b/new/name.py\nsimilarity index 90%\n"
+    )
     assert diff_files(diff) == (("app/db.py", "app/db.py"), ("old/name.py", "new/name.py"))
 
 
@@ -108,24 +137,27 @@ RECHECKS = {
 }
 
 
-@pytest.mark.parametrize(("state", "refound", "recheck", "action", "counts"), [
-    ("resolved_by_person", False, "fixed", None, False),
-    ("resolved_by_person", True, "none", None, False),
-    ("resolved_by_sift", False, "none", None, False),
-    ("resolved_by_sift", False, "fixed", None, False),
-    ("resolved_by_sift", True, "none", Reopen, True),
-    ("open", True, "fixed", None, True),
-    ("open", True, "none", None, True),
-    ("open", False, "fixed", Resolve, False),
-    ("open", False, "present", None, True),
-    ("open", False, "unclear", None, True),
-    ("open", False, "none", None, True),
-    ("resolved_ignored", True, "none", None, True),
-    ("resolved_ignored", False, "fixed", None, False),
-    ("resolved_ignored", False, "present", None, True),
-    ("resolved_ignored", False, "unclear", None, True),
-    ("resolved_ignored", False, "none", None, True),
-])
+@pytest.mark.parametrize(
+    ("state", "refound", "recheck", "action", "counts"),
+    [
+        ("resolved_by_person", False, "fixed", None, False),
+        ("resolved_by_person", True, "none", None, False),
+        ("resolved_by_sift", False, "none", None, False),
+        ("resolved_by_sift", False, "fixed", None, False),
+        ("resolved_by_sift", True, "none", Reopen, True),
+        ("open", True, "fixed", None, True),
+        ("open", True, "none", None, True),
+        ("open", False, "fixed", Resolve, False),
+        ("open", False, "present", None, True),
+        ("open", False, "unclear", None, True),
+        ("open", False, "none", None, True),
+        ("resolved_ignored", True, "none", None, True),
+        ("resolved_ignored", False, "fixed", None, False),
+        ("resolved_ignored", False, "present", None, True),
+        ("resolved_ignored", False, "unclear", None, True),
+        ("resolved_ignored", False, "none", None, True),
+    ],
+)
 def test_plan_rules(state, refound, recheck, action, counts):
     earlier = thread(state)
     result = plan([earlier], {FP} if refound else set(), RECHECKS[recheck], HEAD)
@@ -148,8 +180,11 @@ def test_model_text_in_a_reply_cannot_ping_people_or_forge_markers():
 
 
 def test_each_thread_is_planned_on_its_own():
-    threads = [thread(thread_id="A", fingerprint="a" * 12), thread(thread_id="B", fingerprint="b" * 12),
-               thread("resolved_by_person", thread_id="C", fingerprint="c" * 12)]
+    threads = [
+        thread(thread_id="A", fingerprint="a" * 12),
+        thread(thread_id="B", fingerprint="b" * 12),
+        thread("resolved_by_person", thread_id="C", fingerprint="c" * 12),
+    ]
     result = plan(threads, {"b" * 12}, {"A": FIXED, "B": FIXED}, HEAD)
     assert [a.thread.thread_id for a in result.actions] == ["A"]
     assert [t.thread_id for t in result.still_open] == ["B"] and result.fixed == 1

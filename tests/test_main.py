@@ -311,27 +311,43 @@ def test_review_with_claude_posts_the_review_and_check_only_with_post(monkeypatc
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
-def test_a_scheduled_run_reviews_the_pr_a_thumbs_up_approved(tmp_path, monkeypatch, event):
-    approved = Trigger(7, manual=True, actor="maint", budget_usd=4, reaction=True)
-    seen: list = []
+def test_a_thumbs_up_look_names_the_approved_prs_and_reviews_nothing(tmp_path, monkeypatch, event):
+    output = tmp_path / "output"
     monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: None)
-    monkeypatch.setattr("sift.__main__.pending_override", lambda gh, bot: approved)
+    monkeypatch.setattr("sift.__main__.approved_overrides", lambda gh, bot: [7, 9])
+    stub_run(monkeypatch, RuntimeError("a look must not review"))
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: None)
+    env = actions_env(
+        tmp_path, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(output), SIFT_RECORD_PATH=str(tmp_path / "r")
+    )
+    assert main([], env=env) == 0
+    assert output.read_text() == "thumbs-up-prs=[7, 9]\n" and not (tmp_path / "r").exists()
+
+
+def test_a_thumbs_up_review_reviews_the_pr_it_claimed(tmp_path, monkeypatch):
+    approved = Trigger(7, manual=True, actor="maint", budget_usd=4, reaction=True)
+    claimed, seen = [], []
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: None)
+    monkeypatch.setattr("sift.__main__.claim_override", lambda gh, number, bot: claimed.append(number) or approved)
 
     async def fake_run(gh, trigger, settings, backend):
         seen.append(trigger)
         raise RuntimeError("stop here")
 
     monkeypatch.setattr("sift.__main__.run", fake_run)
-    with pytest.raises(RuntimeError):
-        main([], env=actions_env(tmp_path, GITHUB_EVENT_NAME=event, SIFT_RECORD_PATH=str(tmp_path / "r.json")))
-    assert seen == [approved]
-
-
-def test_a_scheduled_run_with_no_thumbs_up_does_nothing(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: None)
-    monkeypatch.setattr("sift.__main__.pending_override", lambda gh, bot: None)
-    assert (
-        main([], env=actions_env(tmp_path, GITHUB_EVENT_NAME="schedule", SIFT_RECORD_PATH=str(tmp_path / "r.json")))
-        == 0
+    env = actions_env(
+        tmp_path, GITHUB_EVENT_NAME="schedule", SIFT_THUMBS_UP_PR="7", SIFT_RECORD_PATH=str(tmp_path / "r")
     )
-    assert "no over-budget review" in capsys.readouterr().out and not (tmp_path / "r.json").exists()
+    with pytest.raises(RuntimeError):
+        main([], env=env)
+    assert claimed == [7] and seen == [approved]
+
+
+def test_a_thumbs_up_that_no_longer_counts_reviews_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: None)
+    monkeypatch.setattr("sift.__main__.claim_override", lambda gh, number, bot: None)
+    env = actions_env(
+        tmp_path, GITHUB_EVENT_NAME="schedule", SIFT_THUMBS_UP_PR="7", SIFT_RECORD_PATH=str(tmp_path / "r")
+    )
+    assert main([], env=env) == 0
+    assert "no longer counts" in capsys.readouterr().out and not (tmp_path / "r").exists()

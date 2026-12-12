@@ -23,7 +23,7 @@ from sift.backend import Backend, BackendError, api_backend, backend_for
 from sift.github import GitHub
 from sift.render import secret_values
 from sift.report import build_report
-from sift.run import RunResult, Settings, Trigger, pending_override, run, trigger_kind, utc_now
+from sift.run import RunResult, Settings, Trigger, approved_overrides, claim_override, run, trigger_kind, utc_now
 from sift.threads import Resolve, ThreadPlan
 from sift.usage import RunRecord, error_record, render_summary
 
@@ -291,6 +291,17 @@ def review_command(args: argparse.Namespace, env: Mapping[str, str], token: str,
     return 0
 
 
+def thumbs_up_look(gh: GitHub, env: Mapping[str, str]) -> int:
+    """Name the PRs a thumbs-up approved, as the `thumbs-up-prs` step output, a JSON list. Reviews nothing: the
+    workflow runs one review job per PR, in that PR's concurrency group, with SIFT_THUMBS_UP_PR set."""
+    numbers = approved_overrides(gh, bot_login(env))
+    print(f"sift: thumbs-up approved the review of PR(s): {numbers}" if numbers else "sift: no thumbs-up to act on")
+    if output := env.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"thumbs-up-prs={json.dumps(numbers)}\n")
+    return 0
+
+
 def actions_command(env: Mapping[str, str], token: str) -> int:
     name, path = env.get("GITHUB_EVENT_NAME"), env.get("GITHUB_EVENT_PATH")
     repository = env.get("GITHUB_REPOSITORY")
@@ -303,10 +314,17 @@ def actions_command(env: Mapping[str, str], token: str) -> int:
         return 2
     gh = GitHub(token, repository)
     if name in POLL_EVENTS:
-        trigger = pending_override(gh, bot_login(env))
-        if trigger is None:
-            print("sift: no over-budget review has a thumbs-up to run")
+        claimed = env.get("SIFT_THUMBS_UP_PR")
+        if not claimed:
+            return thumbs_up_look(gh, env)
+        if not claimed.isdigit():
+            print(f"sift: SIFT_THUMBS_UP_PR {claimed!r} is not a PR number", file=sys.stderr)
+            return 2
+        thumbs_up = claim_override(gh, int(claimed), bot_login(env))
+        if thumbs_up is None:
+            print(f"sift: the thumbs-up on PR {claimed} no longer counts, so Sift did not review it")
             return 0
+        trigger = thumbs_up
     else:
         parsed = parse_event(name, json.loads(Path(path).read_text(encoding="utf-8")))
         if isinstance(parsed, Ignored):

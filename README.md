@@ -57,7 +57,7 @@ Comment `/sift review` on a PR to run a review now. It works on drafts and on PR
 
 Before the finder starts, Sift estimates what the review will cost from the size of the diff. When the estimate is over `budget.max_usd_per_review`, Sift posts one comment with the estimate instead of reviewing, and edits that comment on later pushes. Someone with write access can then comment `/sift review --budget 4` to allow up to $4 for that one run, never more than `budget.max_override_usd`.
 
-They can also react 👍 to that comment, which allows the budget the comment suggests. GitHub starts no workflow for a reaction, so the example workflow runs a short scheduled job every 5 minutes, the shortest schedule GitHub allows, and the review starts on the next one. Scheduled runs can start late when GitHub is busy. A thumbs-up counts only from someone with write access, only after the comment's latest estimate, and only while that estimate is for the PR's current commit. Each thumbs-up starts one run, and fork PRs are never reviewed this way. To turn it off, remove the `schedule` and `workflow_dispatch` triggers from the workflow.
+They can also react 👍 to that comment, which allows the budget the comment suggests. GitHub starts no workflow for a reaction, so the example workflow runs a short scheduled job every 5 minutes, the shortest schedule GitHub allows, and that job starts one review job for each approved PR. Scheduled runs can start late when GitHub is busy. The review job joins the PR's own concurrency group, so a push or a `/sift review` comment cancels it, and it waits behind one already running. A thumbs-up counts only from someone with write access, only after the comment's latest estimate, and only while that estimate is for the PR's current commit. Each thumbs-up starts one run, and fork PRs are never reviewed this way. To turn it off, remove the `schedule` and `workflow_dispatch` triggers from the workflow.
 
 The per-review cap does not limit what Sift spends in a month. Sift does not track spend across runs, so set a monthly limit on the provider account behind the key Sift uses: a workspace spend limit in the Anthropic Console, a project spend limit with "Enforce a hard limit" on the OpenAI platform, or a project spend cap on the Spend page in Google AI Studio for Gemini. Give Sift a key in its own workspace or project, so reaching the limit stops only Sift.
 
@@ -122,7 +122,7 @@ Every key is optional. Unknown keys are errors.
 | `explain.findings` | `true` | Lead each finding with a plain-English version and fold the technical detail. The verifier writes it in the call it already makes. |
 | `explain.summary` | `true` | Open the review with what the PR does and why. One summarizer call per review. |
 | `check.fail_on` | `blocker` | The check fails at this severity or above. `never` disables failing. |
-| `orchestrate.label` | `sift:deep` | The PR label that turns on the multi-agent review. Nothing else does. |
+| `orchestrate.label` | `sift:multi-agent` | The PR label that turns on the multi-agent review. Nothing else does. |
 | `orchestrate.max_usd_per_review` | `3.0` | Spend cap for one orchestrated review. The verifier's share is reserved first. |
 | `orchestrate.max_files_per_task` | `25` | Files one task reads. A PR is split into areas, by top-level directory, to fit. |
 | `orchestrate.agents` | `pr-agent`, `claude-code` | Who reviews: `harness` (`pr-agent`, `claude-code`, `codex`), `model` and `concerns` (`logic`, `security`, `concurrency`, `api_contract`, `tests`). Codex needs `openai/<model-id>`. Sift runs its commands in a sandbox that reads only the checkout and system tools, with no network and an empty environment, so a prompt-injected PR cannot make it read a key (a CI probe, `codex-sandbox.yml`, tests this on Linux). Sift also redacts known secrets from everything it posts. |
@@ -176,9 +176,9 @@ The rule is a small expression. Conditions are `diff <op> <intent>` and `review 
 
 If submitting an approval fails, for example the token lacks permission, Sift says it would approve and shows the error.
 
-## Orchestrated review (`sift:deep`)
+## Orchestrated review (`sift:multi-agent`)
 
-For a PR that needs more eyes, add the `sift:deep` label. Sift then runs several reviewers in parallel on assigned concerns and areas, merges what they report, and sends it through the same verify, triage and cap steps as any review. PR-Agent and Claude Code run by default, and Codex when you list it. A PR without the label is reviewed exactly as before.
+For a PR that needs more eyes, add the `sift:multi-agent` label. Sift then runs several reviewers in parallel on assigned concerns and areas, merges what they report, and sends it through the same verify, triage and cap steps as any review. PR-Agent and Claude Code run by default, and Codex when you list it. A PR without the label is reviewed exactly as before.
 
 - The whole review is capped at `orchestrate.max_usd_per_review` ($3). The verifier's share is reserved first. A reviewer task that cannot get at least $0.10 is skipped, and the review says it is incomplete.
 - Orchestrated runs bill API keys, never a login. In the workflow, set `agents: claude-code codex` (whichever you use) so the action installs those CLIs, and pass the keys: `anthropic-api-key` for Claude Code and `openai-api-key` for Codex. Each CLI sees only its own key. A missing CLI fails its task and the review says it is incomplete.

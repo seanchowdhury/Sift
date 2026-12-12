@@ -155,7 +155,7 @@ DEFAULT_AGENTS = (
 class OrchestrateConfig:
     """The multi-agent finder, used only for a PR that carries `label`."""
 
-    label: str = "sift:deep"
+    label: str = "sift:multi-agent"
     max_usd_per_review: float = 3.0
     max_files_per_task: int = 25
     agents: tuple[AgentConfig, ...] = DEFAULT_AGENTS

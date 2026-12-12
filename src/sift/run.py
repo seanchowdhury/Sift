@@ -43,6 +43,7 @@ from sift.render import (
     OVER_BUDGET_MARKER,
     CheckConclusion,
     CheckOutput,
+    Override,
     RenderedReview,
     check_output,
     claimed_comment,
@@ -409,37 +410,61 @@ def _post_over_budget(gh: GitHubApi, pr: PullRequestFacts, bot_login: str, body:
         log.warning("could not post the over-budget comment: %s", error)
 
 
-def pending_override(gh: GitHubApi, bot_login: str) -> Trigger | None:
-    """The first open PR whose over-budget comment someone with write access gave a thumbs-up, as a run to start.
+@dataclass(frozen=True)
+class _Approved:
+    comment_id: int
+    body: str
+    override: Override
+    approver: str
 
-    GitHub fires no workflow event for a reaction, so a scheduled run calls this. A thumbs-up counts only when it
-    is newer than the comment's last edit, since each push rewrites the comment with a new estimate, and only
-    while the comment's estimate is for the PR's head commit. Sift removes the override from the comment before
-    the run starts, so the same thumbs-up never starts a second run. Fork PRs never count.
+
+def _approved(gh: GitHubApi, number: int, bot_login: str) -> _Approved | None:
+    """PR `number`'s over-budget comment, when someone with write access gave it a thumbs-up that still counts.
+
+    A thumbs-up counts only when it is newer than the comment's last edit, since each push rewrites the comment
+    with a new estimate, and only while the comment's estimate is for the PR's head commit. Fork PRs never count.
     """
-    for number in gh.open_pull_numbers():
-        comments = [c for c in gh.issue_comments(number) if _is_bot(c, bot_login)]
-        offered = [(c, o) for c in comments if (o := parse_override(str(c.get("body") or ""))) is not None]
-        if not offered:
-            continue
-        comment, override = offered[-1]
-        comment_id, edited = comment.get("id"), _timestamp(comment.get("updated_at"))
-        if not isinstance(comment_id, int) or edited is None:
-            continue
-        pr = gh.pull_request(number)
-        if pr.is_fork or pr.head_sha != override.head_sha:
-            continue
-        approver = _approver(gh, gh.issue_comment_reactions(comment_id), edited, bot_login)
-        if approver is None:
-            continue
-        try:
-            gh.update_issue_comment(comment_id, claimed_comment(str(comment.get("body") or ""), approver, override))
-        except GitHubError as error:
-            log.warning("could not mark the thumbs-up on PR %s as used, so Sift did not start it: %s", number, error)
-            continue
-        log.info("%s approved the over-budget review of PR %s with a thumbs-up", approver, number)
-        return Trigger(number, manual=True, actor=approver, budget_usd=override.budget_usd, reaction=True)
-    return None
+    comments = [c for c in gh.issue_comments(number) if _is_bot(c, bot_login)]
+    offered = [(c, o) for c in comments if (o := parse_override(str(c.get("body") or ""))) is not None]
+    if not offered:
+        return None
+    comment, override = offered[-1]
+    comment_id, edited = comment.get("id"), _timestamp(comment.get("updated_at"))
+    if not isinstance(comment_id, int) or edited is None:
+        return None
+    pr = gh.pull_request(number)
+    if pr.is_fork or pr.head_sha != override.head_sha:
+        return None
+    approver = _approver(gh, gh.issue_comment_reactions(comment_id), edited, bot_login)
+    if approver is None:
+        return None
+    return _Approved(comment_id, str(comment.get("body") or ""), override, approver)
+
+
+def approved_overrides(gh: GitHubApi, bot_login: str) -> list[int]:
+    """The open PRs whose over-budget review a thumbs-up approved. GitHub fires no workflow event for a reaction,
+    so a scheduled job calls this, and starts one review job per PR in that PR's own concurrency group."""
+    return [n for n in gh.open_pull_numbers() if _approved(gh, n, bot_login) is not None]
+
+
+def claim_override(gh: GitHubApi, number: int, bot_login: str) -> Trigger | None:
+    """The run a thumbs-up on PR `number` approved, or None when none counts any more.
+
+    Sift removes the override from the comment before the run starts, so the same thumbs-up never starts a second
+    run. This runs in the PR's own concurrency group, so a push that came after the look has already rewritten
+    the comment or moved the head, and the thumbs-up no longer counts."""
+    approved = _approved(gh, number, bot_login)
+    if approved is None:
+        return None
+    try:
+        gh.update_issue_comment(
+            approved.comment_id, claimed_comment(approved.body, approved.approver, approved.override)
+        )
+    except GitHubError as error:
+        log.warning("could not mark the thumbs-up on PR %s as used, so Sift did not start it: %s", number, error)
+        return None
+    log.info("%s approved the over-budget review of PR %s with a thumbs-up", approved.approver, number)
+    return Trigger(number, manual=True, actor=approved.approver, budget_usd=approved.override.budget_usd, reaction=True)
 
 
 def _approver(gh: GitHubApi, reactions: Sequence[Mapping], edited: datetime, bot_login: str) -> str | None:

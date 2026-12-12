@@ -47,6 +47,7 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
         "github-token",
         "approvals",
         "agents",
+        "thumbs-up-pr",
         "python-version",
         "record-retention-days",
     }
@@ -62,6 +63,7 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
         "GITHUB_TOKEN",
         "SIFT_BOT_LOGIN",
         "SIFT_APPROVALS",
+        "SIFT_THUMBS_UP_PR",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
         "OPENAI_API_KEY",
@@ -90,7 +92,8 @@ def test_action_uploads_the_run_record_even_after_a_failure_but_only_when_it_exi
     assert look["if"] == "always()"
     assert upload["if"] == "always() && steps.record.outputs.exists == 'true'"
     assert upload["with"]["name"] == (
-        "sift-run-${{ github.event.pull_request.number || github.event.issue.number || 'thumbs-up' }}"
+        "sift-run-${{ github.event.pull_request.number || github.event.issue.number"
+        " || inputs.thumbs-up-pr || 'thumbs-up' }}"
         "-${{ github.run_id }}-${{ github.run_attempt }}"
     )
     assert upload["with"]["path"] == run_step["env"]["SIFT_RECORD_PATH"] == "${{ runner.temp }}/sift-run.json"
@@ -145,3 +148,20 @@ def test_example_workflow_passes_a_key_for_each_supported_provider():
         ("openai-api-key", "OPENAI_API_KEY"),
     ]:
         assert given[name] == f"${{{{ secrets.{secret} }}}}"
+
+
+@pytest.mark.parametrize("path", ["examples/workflow.yml", ".github/workflows/sift.yml"])
+def test_every_review_job_shares_its_prs_concurrency_group(path):
+    """A push, a comment and a thumbs-up review of one PR must queue or cancel each other, never run side by side."""
+    jobs = yaml.safe_load((ROOT / path).read_text())["jobs"]
+    assert (
+        jobs["sift"]["concurrency"]["group"]
+        == "sift-${{ github.event.pull_request.number || github.event.issue.number }}"
+    )
+    assert jobs["thumbs-up-review"]["concurrency"]["group"] == "sift-${{ matrix.pr }}"
+    assert jobs["thumbs-up-review"]["concurrency"]["cancel-in-progress"] is False
+    assert jobs["sift"]["concurrency"]["cancel-in-progress"] is True
+    look_steps = [s for s in jobs["thumbs-up-look"]["steps"] if s.get("id") == "look"]
+    assert "api-key" not in " ".join(look_steps[0].get("with", {})), "the look uses no model"
+    review_with = [s for s in jobs["thumbs-up-review"]["steps"] if "with" in s][0]["with"]
+    assert review_with["thumbs-up-pr"] == "${{ matrix.pr }}"

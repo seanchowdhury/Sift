@@ -3,7 +3,7 @@ name: Sift
 
 on:
   pull_request:
-    # `labeled` lets the `sift:deep` label start an orchestrated review on a PR that is already open.
+    # `labeled` lets the `sift:multi-agent` label start an orchestrated review on a PR that is already open.
     types: [opened, synchronize, ready_for_review, reopened, labeled]
   issue_comment:
     types: [created]
@@ -22,33 +22,74 @@ permissions:
 
 jobs:
   sift:
-    # Fork PRs never get secrets, so Sift skips them. A `/sift review` comment runs a review on demand, and a
-    # scheduled look runs one that a writer approved with a thumbs-up. Sift itself refuses fork PRs on every path.
+    # Fork PRs never get secrets, so Sift skips them. A `/sift review` comment runs a review on demand.
+    # Sift itself refuses fork PRs on every path.
     if: >-
       (github.event_name == 'pull_request' &&
-       (github.event.action != 'labeled' || github.event.label.name == 'sift:deep') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'sift:multi-agent') &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
-       startsWith(github.event.comment.body, '/sift review')) ||
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+       startsWith(github.event.comment.body, '/sift review'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
-      # The thumbs-up look shares one group and is never cancelled, so a new look cannot stop a review it started.
-      group: sift-${{ github.event.pull_request.number || github.event.issue.number || 'thumbs-up' }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'issue_comment' }}
+      # One group per PR, shared with the thumbs-up review below. issue.number is the PR's number on a comment.
+      group: sift-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     steps:
       - uses: OWNER/sift@v1 # replace OWNER with the account that hosts Sift
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
-          # Optional: install the coding agent CLIs that orchestrated reviews (`sift:deep`) run. List the
+          # Optional: install the coding agent CLIs that orchestrated reviews (`sift:multi-agent`) run. List the
           # ones your `orchestrate.agents` use: `claude-code`, `codex` or both. Each needs its API key above.
           agents: ''
           # Optional: sign in as a GitHub App so Sift can approve and never approves its own PRs.
           app-id: ${{ vars.SIFT_APP_ID }}
           app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}
           # An admin sets this repository variable to `observe` or `on`. Leave it unset for review only.
+          approvals: ${{ vars.SIFT_APPROVALS }}
+
+  thumbs-up-look:
+    # Names the PRs whose over-budget review a writer approved with a thumbs-up. Reviews nothing and uses no model.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: sift-thumbs-up-look
+    outputs:
+      prs: ${{ steps.look.outputs.thumbs-up-prs }}
+    steps:
+      - id: look
+        uses: OWNER/sift@v1
+        with:
+          app-id: ${{ vars.SIFT_APP_ID }}
+          app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}
+
+  thumbs-up-review:
+    # One review per approved PR, in that PR's own group. A push or comment run cancels it, and it waits behind
+    # one already running. When it starts, Sift checks the thumbs-up again, so a push in between voids it.
+    needs: thumbs-up-look
+    if: needs.thumbs-up-look.outputs.prs != '' && needs.thumbs-up-look.outputs.prs != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.thumbs-up-look.outputs.prs) }}
+    concurrency:
+      group: sift-${{ matrix.pr }}
+      cancel-in-progress: false
+    steps:
+      - uses: OWNER/sift@v1
+        with:
+          thumbs-up-pr: ${{ matrix.pr }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          agents: ''
+          app-id: ${{ vars.SIFT_APP_ID }}
+          app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}
           approvals: ${{ vars.SIFT_APPROVALS }}

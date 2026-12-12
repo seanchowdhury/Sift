@@ -216,7 +216,7 @@ async def test_a_codex_assignment_runs_uncapped_with_only_the_openai_keys_and_is
 
     ((argv, env),) = seen
     assert "--max-budget-usd" not in argv and argv[argv.index("-m") + 1] == "gpt-6.3-astra"
-    assert set(env) == {"PATH", "OPENAI_API_KEY"}
+    assert set(env) == {"PATH", "OPENAI_API_KEY", "CODEX_API_KEY"}
     (candidate,) = result.candidates
     assert candidate.found_by == ("codex/concurrency+tests@app",) and candidate.related == (Span("app/api.py", 12, 12),)
     (charge,) = result.charges

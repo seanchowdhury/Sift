@@ -379,13 +379,21 @@ class Codex:
         return _failed("codex only reviews a checkout; it cannot answer a prompt alone")
 
 
+def _codex_env(base: Mapping[str, str]) -> dict[str, str]:
+    """`codex exec` reads `CODEX_API_KEY` for headless sign-in, so an OpenAI key doubles as it. Unverified live."""
+    env = api_env(base, ("OPENAI_API_KEY", "CODEX_API_KEY"))
+    if "OPENAI_API_KEY" in env:
+        env.setdefault("CODEX_API_KEY", env["OPENAI_API_KEY"])
+    return env
+
+
 CODEX = AgentSpec(
     name="codex",
     native_prefix="openai/",
     defaults={"finder": "", "verifier": "", "summarizer": ""},  # the config requires a model, so none is chosen here
     start=lambda model, env, runner: Codex(model, env, runner, strip=STRIPPED_ENV),
     api_keys=("OPENAI_API_KEY", "CODEX_API_KEY"),
-    start_api=lambda model, env, runner: Codex(model, api_env(env, ("OPENAI_API_KEY", "CODEX_API_KEY")), runner),
+    start_api=lambda model, env, runner: Codex(model, _codex_env(env), runner),
 )
 
 AGENTS: Mapping[str, AgentSpec] = {spec.name: spec for spec in (CLAUDE_CODE,)}  # what `--agent` can run on a login

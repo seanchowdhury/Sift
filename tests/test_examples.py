@@ -46,6 +46,7 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
         "app-private-key",
         "github-token",
         "approvals",
+        "agents",
         "python-version",
         "record-retention-days",
     }
@@ -66,6 +67,16 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
         "OPENAI_API_KEY",
         "SIFT_RECORD_PATH",
     }
+
+
+def test_action_installs_an_agent_cli_only_when_it_is_listed_and_rejects_unknown_names():
+    steps = yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
+    (install,) = [s for s in steps if s.get("name") == "Install the coding agents"]
+    assert install["if"] == "inputs.agents != ''" and install["env"] == {"AGENTS": "${{ inputs.agents }}"}
+    assert "@anthropic-ai/claude-code" in install["run"] and "@openai/codex" in install["run"]
+    assert "exit 1" in install["run"] and "${{" not in install["run"]
+    run_index = next(i for i, s in enumerate(steps) if s.get("run") == "sift")
+    assert steps.index(install) < run_index
 
 
 def test_action_uploads_the_run_record_even_after_a_failure_but_only_when_it_exists():

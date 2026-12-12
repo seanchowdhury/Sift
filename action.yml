@@ -29,6 +29,12 @@ inputs:
     description: "Approval mode: off, observe or on. Any other value means off. Pass the Actions variable SIFT_APPROVALS, never a value from the PR."
     required: false
     default: ''
+  agents:
+    description: >-
+      Coding agent CLIs to install for orchestrated reviews (PRs labeled `sift:deep`): `claude-code`, `codex`, or
+      both, separated by spaces. Each runs on its provider's API key input. Leave empty to install none.
+    required: false
+    default: ''
   python-version:
     description: Python version to run Sift with.
     required: false
@@ -68,6 +74,20 @@ runs:
     - name: Install Sift
       shell: bash
       run: pip install "${{ github.action_path }}"
+
+    - name: Install the coding agents
+      if: inputs.agents != ''
+      shell: bash
+      env:
+        AGENTS: ${{ inputs.agents }}
+      run: |
+        for agent in $AGENTS; do
+          case "$agent" in
+            claude-code) npm install --global @anthropic-ai/claude-code ;;
+            codex) npm install --global @openai/codex ;;
+            *) echo "::error::unknown agent '$agent'; use claude-code or codex"; exit 1 ;;
+          esac
+        done
 
     - name: Run Sift
       shell: bash

@@ -103,7 +103,7 @@ async def test_the_env_codex_is_run_with_has_no_github_token_even_if_asked_to_ke
     runner = FakeAgent(Completed(0, RECORDED, ""))
     spec_cli = CODEX.start_api("gpt-6.3-astra", {"OPENAI_API_KEY": "o", "GITHUB_TOKEN": "t"}, runner)
     await spec_cli.explore("p", "s", ORCHESTRATED_SCHEMA, Path("."))
-    assert runner.calls[0]["env"] == {"OPENAI_API_KEY": "o"}
+    assert runner.calls[0]["env"] == {"OPENAI_API_KEY": "o", "CODEX_API_KEY": "o"}
 
 
 @sync

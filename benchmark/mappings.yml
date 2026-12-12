@@ -16,6 +16,10 @@ mappings:
     finder: anthropic/claude-sonnet-5-5
     verifier: anthropic/claude-haiku-5-5
     summarizer: anthropic/claude-haiku-5-5
+  opus-sonnet:
+    finder: anthropic/claude-opus-5-5
+    verifier: anthropic/claude-sonnet-5-5
+    summarizer: anthropic/claude-haiku-5-5
   haiku-sonnet:
     finder: anthropic/claude-haiku-5-5
     verifier: anthropic/claude-sonnet-5-5

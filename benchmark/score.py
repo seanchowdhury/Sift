@@ -140,6 +140,11 @@ class MappingScore:
     usd: float
     usd_per_pr: float
     usd_by_role: Mapping[str, float]
+    candidates_per_pr: float
+    candidate_hit_rate: float          # finder candidates that describe a known issue
+    kept_matched: float                # of those, the share the verifier confirmed
+    rejected_unmatched: float          # of the other candidates, the share the verifier did not confirm
+    no_answer: float                   # candidates the verifier gave no usable answer on
     median_seconds: float
     p90_seconds: float
     errors: int
@@ -175,6 +180,11 @@ def score_mapping(mapping: str, judged: Sequence[Judged], cases: Mapping[str, Ca
     usd = sum(by_role.values())
     seconds = [j.outcome.seconds for j in judged]
     prs = len(judged)
+    verdicts = [(i is not None, c.verdict) for j in judged for i, c in zip(j.candidates, j.outcome.candidates,
+                                                                          strict=True)]
+    answered = [(hit, v) for hit, v in verdicts if v in ("confirmed", "refuted", "unsure")]
+    hits = [v for hit, v in answered if hit]
+    misses = [v for hit, v in answered if not hit]
     return MappingScore(
         mapping=mapping, prs=prs, known=known,
         recall=_ratio(found, known), inline_recall=_ratio(found_inline, known),
@@ -183,6 +193,11 @@ def score_mapping(mapping: str, judged: Sequence[Judged], cases: Mapping[str, Ca
         unmatched_per_pr=_ratio(posted - matched, prs),
         unmatched_inline_per_pr=_ratio(inline_posted - matched_inline, prs),
         usd=usd, usd_per_pr=_ratio(usd, prs), usd_by_role=dict(by_role),
+        candidates_per_pr=_ratio(len(verdicts), prs),
+        candidate_hit_rate=_ratio(sum(hit for hit, _ in verdicts), len(verdicts)),
+        kept_matched=_ratio(hits.count("confirmed"), len(hits)),
+        rejected_unmatched=_ratio(len(misses) - misses.count("confirmed"), len(misses)),
+        no_answer=_ratio(sum(v == "error" for _, v in verdicts), len(verdicts)),
         median_seconds=statistics.median(seconds) if seconds else 0.0, p90_seconds=_p90(seconds) if seconds else 0.0,
         errors=sum(1 for j in judged if j.outcome.error),
         skipped=sum(1 for j in judged if j.outcome.skipped),
@@ -215,11 +230,15 @@ def _summary_table(scores: Sequence[MappingScore]) -> list[str]:
     return rows
 
 
-def _cost_table(scores: Sequence[MappingScore]) -> list[str]:
-    roles = sorted({r for s in scores for r in s.usd_by_role})
-    rows = ["| Mapping | " + " | ".join(f"{r} USD" for r in roles) + " |", "|" + "---|" * (len(roles) + 1)]
+def _stage_table(scores: Sequence[MappingScore]) -> list[str]:
+    rows = ["| Mapping | Candidates/PR | Candidate hit rate | Finder USD/PR | Verifier kept (matched) "
+            "| Verifier rejected (unmatched) | Verifier no answer | Verifier USD/PR |", "|" + "---|" * 8]
     for s in scores:
-        rows.append(f"| {s.mapping} | " + " | ".join(f"{s.usd_by_role.get(r, 0.0):.3f}" for r in roles) + " |")
+        rows.append(
+            f"| {s.mapping} | {s.candidates_per_pr:.1f} | {_pct(s.candidate_hit_rate)} "
+            f"| {_ratio(s.usd_by_role.get('finder', 0.0), s.prs):.3f} | {_pct(s.kept_matched)} "
+            f"| {_pct(s.rejected_unmatched)} | {s.no_answer:.1%} "
+            f"| {_ratio(s.usd_by_role.get('verifier', 0.0), s.prs):.3f} |")
     return rows
 
 
@@ -266,7 +285,10 @@ def render_report(judged: Sequence[Judged], cases: Mapping[str, Case]) -> str:
            "false positive, because the known issues may be incomplete. "
            "Precision is matched posted findings over posted findings, "
            "so two findings on one issue both count as matched.",
-           "", "## Cost by role", "", *_cost_table(scores), ""]
+           "", "## By stage", "", *_stage_table(scores), "",
+           "The finder columns describe what the finder proposed, before any verification. The verifier columns "
+           "split its verdicts by whether the judge tied the candidate to a known issue; `unsure` counts as "
+           "rejected, because Sift does not post it.", ""]
     unhappy = _unhappy(judged)
     if unhappy:
         out += ["## Errors, skips and incomplete reviews", "", *unhappy, ""]

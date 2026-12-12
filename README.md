@@ -56,6 +56,8 @@ Comment `/sift review` on a PR to run a review now. It works on drafts and on PR
 
 Before the finder starts, Sift estimates what the review will cost from the size of the diff. When the estimate is over `budget.max_usd_per_review`, Sift posts one comment with the estimate instead of reviewing, and edits that comment on later pushes. Someone with write access can then comment `/sift review --budget 4` to allow up to $4 for that one run, never more than `budget.max_override_usd`.
 
+The per-review cap does not limit what Sift spends in a month. Sift does not track spend across runs, so set a monthly limit on the provider account behind the key Sift uses: a workspace spend limit in the Anthropic Console, a project spend limit with "Enforce a hard limit" on the OpenAI platform, or a project spend cap on the Spend page in Google AI Studio for Gemini. Give Sift a key in its own workspace or project, so reaching the limit stops only Sift.
+
 The finder never reads files that match `scope.ignore` or the built-in ignore list (lockfiles, generated and vendored code), files that were only renamed, or files whose every hunk changes only whitespace. Whitespace means blank lines, trailing whitespace, and indentation in languages where indentation has no meaning. In Python, YAML and any language Sift does not list, indentation counts as a real change. No model decides what counts as cleanup.
 
 ## Run it locally
@@ -170,7 +172,7 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 - GitHub pull requests only.
 - Fork PRs are skipped. Reviewing them safely needs `pull_request_target`, which Sift does not support yet.
 - Sift resolves a thread only when the verifier model quotes a line of the current code as proof of the fix. When it cannot tell, the thread stays open. It rechecks only threads whose file changed since the comment was made.
-- There is no monthly cost cap. The per-review cap works. A cap across runs needs state.
+- There is no monthly cost cap in Sift. Set one on the provider account (see [Commands](#commands)).
 - The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 50 PRs and found Sonnet finding with Opus verifying the best of them. Gemini Flash and Carbon mappings did no better at the same cost (see [the Gemini report](benchmark/reports/2026-12-12-gemini-25.md)). On the first 25 PRs, OpenAI's Astra finding with Opus verifying found more (46% against 38%) at 1.5 times the cost, and all-Luna found 36% for $0.003 per PR (see [the OpenAI report](benchmark/reports/2026-12-12-openai-25.md)).
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.
 - 👎 dismisses inline comments only, and only from users with write access who are not the PR author. Findings on lines outside the diff go into the review body and cannot be dismissed.

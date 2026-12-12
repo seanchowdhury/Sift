@@ -121,6 +121,7 @@ class PrAgentHarness:
                 "CONFIG__GIT_PROVIDER": "github",
                 "CONFIG__MODEL": self.model,
                 "CONFIG__FALLBACK_MODELS": "[]",
+                "LITELLM__DROP_PARAMS": "true",
                 "CONFIG__PUBLISH_OUTPUT": "false",
                 "CONFIG__PUBLISH_OUTPUT_PROGRESS": "false",
                 "CONFIG__USE_REPO_SETTINGS_FILE": "false",

@@ -30,7 +30,7 @@ from sift.approval import (
 )
 from sift.backend import Backend
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
-from sift.context import PrDescription
+from sift.context import PrDescription, context_block
 from sift.domain import ChangedFile, Coverage, PrSummary, PullRequestFacts, Rejected, Triage, Verified
 from sift.estimate import estimate
 from sift.explain import summarize
@@ -529,6 +529,16 @@ async def run(
         pr, [f.path for f in scope.finder_files], cfg, hidden=hidden, can_orchestrate=backend.orchestrator is not None
     )
     orchestrated = review_plan.mode == "orchestrated"
+    if orchestrated:
+        block = await context_block(pr, cfg.context.providers, cfg.context.max_chars)
+        review_plan = plan_review(
+            pr,
+            [f.path for f in scope.finder_files],
+            cfg,
+            block,
+            hidden,
+            can_orchestrate=backend.orchestrator is not None,
+        )
     note = OrchestrationNote(review_plan.mode, review_plan.reason) if orchestrated else None
     if orchestrated:
         limit = cfg.orchestrate.limit(trigger.budget_usd, cfg.budget)

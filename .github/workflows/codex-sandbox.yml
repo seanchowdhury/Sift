@@ -85,6 +85,7 @@ jobs:
           must_not_read "env" 'env'
           must_not_read "network" 'curl -s -m 5 https://example.com | head -c 50'
 
+          echo "tool environment: $(boxed 'env' | tr '\n' ' ')"
           must_run "read a workspace file" "cat '$GITHUB_WORKSPACE/README.md' | head -n 3"
           must_run "grep in workspace" "grep -rn 'def codex_config_args' '$GITHUB_WORKSPACE/src'"
           if command -v rg >/dev/null; then
@@ -92,8 +93,8 @@ jobs:
           fi
 
           # The same overrides must also load as an `exec` config: a bad key or value fails before login.
-          out=$(env -i PATH="$PATH" HOME="$HOME" CODEX_HOME="$CODEX_HOME" "$codex" exec --strict-config \
-            --ignore-user-config --skip-git-repo-check "${overrides[@]}" -m probe -C "$GITHUB_WORKSPACE" - </dev/null 2>&1 || true)
+          out=$(echo hi | env -i PATH="$PATH" HOME="$HOME" CODEX_HOME="$CODEX_HOME" "$codex" exec --strict-config \
+            --ignore-user-config --skip-git-repo-check "${overrides[@]}" -m probe -C "$GITHUB_WORKSPACE" - 2>&1 || true)
           echo "exec config load: $out"
           case "$out" in *"Not logged in"*) ;; *) echo "::error::codex exec did not accept the overrides"; fail=1 ;; esac
 

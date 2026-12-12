@@ -86,6 +86,7 @@ def test_env_turns_publishing_and_repo_settings_off_and_sets_the_model():
     assert env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
     assert env["CONFIG__MODEL"] == "openai/some-model"
     assert env["CONFIG__FALLBACK_MODELS"] == "[]"
+    assert env["LITELLM__DROP_PARAMS"] == "true"
     assert env["PR_REVIEWER__PERSISTENT_FINDING_STATE"] == "false"
     assert env["PR_REVIEWER__MIN_FINDING_CONFIDENCE"] == "1"
     assert env["GITHUB__USER_TOKEN"] == "tok"

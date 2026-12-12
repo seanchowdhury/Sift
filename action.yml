@@ -31,8 +31,14 @@ inputs:
     default: ''
   agents:
     description: >-
-      Coding agent CLIs to install for orchestrated reviews (PRs labeled `sift:deep`): `claude-code`, `codex`, or
+      Coding agent CLIs to install for orchestrated reviews (PRs labeled `sift:multi-agent`): `claude-code`, `codex`, or
       both, separated by spaces. Each runs on its provider's API key input. Leave empty to install none.
+    required: false
+    default: ''
+  thumbs-up-pr:
+    description: >-
+      Only on schedule and workflow_dispatch. Empty: name the PRs whose over-budget review a thumbs-up approved,
+      as the `thumbs-up-prs` output, and review nothing. A PR number: review that PR if its thumbs-up still counts.
     required: false
     default: ''
   python-version:
@@ -44,22 +50,42 @@ inputs:
     required: false
     default: '90'
 
+outputs:
+  thumbs-up-prs:
+    description: JSON list of the PRs a thumbs-up approved, from a look with no `thumbs-up-pr`.
+    value: ${{ steps.sift.outputs.thumbs-up-prs }}
+
 runs:
   using: composite
   steps:
     - name: Create GitHub App token
       id: app
-      if: inputs.app-id != ''
+      if: >-
+        inputs.app-id != '' &&
+        !((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.thumbs-up-pr == '')
       uses: actions/create-github-app-token@v3
       with:
         app-id: ${{ inputs.app-id }}
         private-key: ${{ inputs.app-private-key }}
 
+    # The thumbs-up look only reads PRs, comments and reactions, so its token can write nothing.
+    - name: Create a read-only GitHub App token for the thumbs-up look
+      id: app-look
+      if: >-
+        inputs.app-id != '' &&
+        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.thumbs-up-pr == ''
+      uses: actions/create-github-app-token@v3
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-private-key }}
+        permission-contents: read
+        permission-pull-requests: read
+
     - name: Work out who Sift signs in as
       id: identity
       shell: bash
       env:
-        APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        APP_SLUG: ${{ steps.app.outputs.app-slug || steps.app-look.outputs.app-slug }}
       run: |
         if [ -n "$APP_SLUG" ]; then
           echo "login=${APP_SLUG}[bot]" >> "$GITHUB_OUTPUT"
@@ -90,9 +116,11 @@ runs:
         done
 
     - name: Run Sift
+      id: sift
       shell: bash
       env:
-        GITHUB_TOKEN: ${{ steps.app.outputs.token || inputs.github-token }}
+        SIFT_THUMBS_UP_PR: ${{ inputs.thumbs-up-pr }}
+        GITHUB_TOKEN: ${{ steps.app.outputs.token || steps.app-look.outputs.token || inputs.github-token }}
         SIFT_BOT_LOGIN: ${{ steps.identity.outputs.login }}
         SIFT_APPROVALS: ${{ inputs.approvals }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
@@ -116,6 +144,6 @@ runs:
       if: always() && steps.record.outputs.exists == 'true'
       uses: actions/upload-artifact@v7
       with:
-        name: sift-run-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+        name: sift-run-${{ github.event.pull_request.number || github.event.issue.number || inputs.thumbs-up-pr || 'thumbs-up' }}-${{ github.run_id }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/sift-run.json
         retention-days: ${{ inputs.record-retention-days }}

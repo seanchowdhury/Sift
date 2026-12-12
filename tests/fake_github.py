@@ -45,6 +45,9 @@ class FakeGitHub:
         self.minimized: list[tuple[str, str]] = []
         self.issue_comment_log: list[dict] = []
         self.issues: dict[int, tuple[str, str]] = {}
+        self.issue_reactions: dict[int, list[dict]] = {}
+        self.open_numbers: list[int] = [pr.number]
+        self.clock = "2026-01-01T00:00:00Z"
         self._next_id = 100
 
     def _id(self) -> int:
@@ -78,11 +81,20 @@ class FakeGitHub:
     def issue_comments(self, number):
         return [dict(c) for c in self.issue_comment_log]
 
+    def issue_comment_reactions(self, comment_id):
+        return self.issue_reactions.get(comment_id, [])
+
+    def open_pull_numbers(self):
+        return list(self.open_numbers)
+
     def create_issue_comment(self, number, body):
-        self.issue_comment_log.append({"id": self._id(), "body": body, "user": {"login": BOT}})
+        self.issue_comment_log.append(
+            {"id": self._id(), "body": body, "user": {"login": BOT}, "updated_at": self.clock}
+        )
 
     def update_issue_comment(self, comment_id, body):
-        next(c for c in self.issue_comment_log if c["id"] == comment_id)["body"] = body
+        comment = next(c for c in self.issue_comment_log if c["id"] == comment_id)
+        comment.update(body=body, updated_at=self.clock)
 
     def pr_commit_shas(self, number):
         return list(self.commit_shas)

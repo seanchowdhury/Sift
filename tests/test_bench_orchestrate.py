@@ -71,7 +71,7 @@ def test_only_the_agent_clis_the_chosen_mappings_use_are_listed():
 
 def test_every_case_of_an_orchestrated_mapping_is_labeled_and_others_are_not(monkeypatch):
     monkeypatch.setattr(GitHub, "pull_request", lambda self, number: make_pr(labels=("bug",)))
-    assert BenchGitHub("t", "o/r", "", "sift:deep").pull_request(7).labels == ("bug", "sift:deep")
+    assert BenchGitHub("t", "o/r", "", "sift:multi-agent").pull_request(7).labels == ("bug", "sift:multi-agent")
     assert BenchGitHub("t", "o/r", "", None).pull_request(7).labels == ("bug",)
 
 
@@ -136,7 +136,7 @@ def test_running_without_the_required_arguments_is_a_usage_error():
 @sync
 async def test_a_dry_run_outcome_keeps_who_found_each_candidate_and_how_many_were_merged():
     gh = FakeGitHub(
-        make_pr(labels=("sift:deep",)),
+        make_pr(labels=("sift:multi-agent",)),
         [make_file("app/db.py", PATCH)],
         texts={"app/db.py": source_file(), ".sift.yml": ""},
     )

@@ -5,6 +5,11 @@ on:
     types: [opened, synchronize, ready_for_review, reopened]
   issue_comment:
     types: [created]
+  # A reaction fires no workflow event, so Sift looks for a thumbs-up on its over-budget comment every 5 minutes,
+  # the shortest schedule GitHub allows. Each look is one short job; delete these two triggers to turn it off.
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
 
 permissions:
   # GitHub only lets a token resolve review threads with contents: write. With read, Sift still reviews
@@ -16,6 +21,7 @@ permissions:
 jobs:
   sift:
     # Fork PRs never get secrets, so they are skipped. A `/sift review` comment runs a review on demand.
+    # Sift itself refuses fork PRs on every path.
     if: >-
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
@@ -23,12 +29,14 @@ jobs:
        github.event.issue.pull_request &&
        startsWith(github.event.comment.body, '/sift review'))
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     concurrency:
+      # One group per PR, shared with the thumbs-up review below. issue.number is the PR's number on a comment.
       group: sift-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
     steps:
       # Runs this repository's own copy of the action. On pull_request that is the PR's version of Sift;
-      # on issue_comment it is the default branch's version.
+      # on issue_comment and the thumbs-up jobs it is the default branch's version.
       - uses: actions/checkout@v7
       - uses: ./
         with:
@@ -38,4 +46,51 @@ jobs:
           app-id: ${{ vars.SIFT_APP_ID }}
           app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}
           # An admin sets this repository variable to `observe` or `on`. Unset means review only.
+          approvals: ${{ vars.SIFT_APPROVALS }}
+
+  thumbs-up-look:
+    # Names the PRs whose over-budget review a writer approved with a thumbs-up. Reviews nothing and uses no model.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # It only reads PRs, comments, reactions and collaborator permissions. With a GitHub App, the action asks for
+    # a token with the same read-only scopes.
+    permissions:
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: sift-thumbs-up-look
+    outputs:
+      prs: ${{ steps.look.outputs.thumbs-up-prs }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        uses: ./
+        with:
+          app-id: ${{ vars.SIFT_APP_ID }}
+          app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}
+
+  thumbs-up-review:
+    # One review per approved PR, in that PR's own group. A push or comment run cancels it, and it waits behind
+    # one already running. When it starts, Sift checks the thumbs-up again, so a push in between voids it.
+    needs: thumbs-up-look
+    if: needs.thumbs-up-look.outputs.prs != '' && needs.thumbs-up-look.outputs.prs != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.thumbs-up-look.outputs.prs) }}
+    concurrency:
+      group: sift-${{ matrix.pr }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          thumbs-up-pr: ${{ matrix.pr }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          app-id: ${{ vars.SIFT_APP_ID }}
+          app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}
           approvals: ${{ vars.SIFT_APPROVALS }}

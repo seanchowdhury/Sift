@@ -19,7 +19,7 @@ from sift.orchestrator import MeteredHarness, orchestrator
 from sift.plan import plan
 
 DIFF = "diff --git a/app/db.py b/app/db.py\n+x\n"
-PR = make_pr(labels=("sift:deep",))
+PR = make_pr(labels=("sift:multi-agent",))
 ENV = {
     "PATH": "/bin",
     "GITHUB_TOKEN": "gh",

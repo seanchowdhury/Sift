@@ -23,11 +23,13 @@ from sift.backend import Backend, BackendError, api_backend, backend_for
 from sift.github import GitHub
 from sift.render import secret_values
 from sift.report import build_report
-from sift.run import RunResult, Settings, Trigger, run, trigger_kind, utc_now
+from sift.run import RunResult, Settings, Trigger, approved_overrides, claim_override, run, trigger_kind, utc_now
 from sift.threads import Resolve, ThreadPlan
 from sift.usage import RunRecord, error_record, render_summary
 
 PR_EVENT_ACTIONS = frozenset({"opened", "synchronize", "ready_for_review", "reopened"})
+# Events with no PR: Sift looks for a thumbs-up on an over-budget comment, since a reaction fires no event.
+POLL_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 COMMAND = re.compile(r"^\s*/sift review(\s|$)")
 BUDGET_FLAG = re.compile(r"--budget\b(?:=|\s+)?\$?(?P<usd>\S*)")
 REPOSITORY = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -205,10 +207,14 @@ def report_command(args: argparse.Namespace, token: str) -> int:
     return 0
 
 
+def bot_login(env: Mapping[str, str]) -> str:
+    return env.get("SIFT_BOT_LOGIN") or DEFAULT_BOT_LOGIN
+
+
 def settings_from(env: Mapping[str, str], token: str, *, dry_run: bool) -> Settings:
     return Settings(
         mode=Mode.parse(env.get("SIFT_APPROVALS")),
-        bot_login=env.get("SIFT_BOT_LOGIN") or DEFAULT_BOT_LOGIN,
+        bot_login=bot_login(env),
         github_token=token,
         dry_run=dry_run,
         secrets=secret_values(env, [token]),
@@ -285,6 +291,17 @@ def review_command(args: argparse.Namespace, env: Mapping[str, str], token: str,
     return 0
 
 
+def thumbs_up_look(gh: GitHub, env: Mapping[str, str]) -> int:
+    """Name the PRs a thumbs-up approved, as the `thumbs-up-prs` step output, a JSON list. Reviews nothing: the
+    workflow runs one review job per PR, in that PR's concurrency group, with SIFT_THUMBS_UP_PR set."""
+    numbers = approved_overrides(gh, bot_login(env))
+    print(f"sift: thumbs-up approved the review of PR(s): {numbers}" if numbers else "sift: no thumbs-up to act on")
+    if output := env.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"thumbs-up-prs={json.dumps(numbers)}\n")
+    return 0
+
+
 def actions_command(env: Mapping[str, str], token: str) -> int:
     name, path = env.get("GITHUB_EVENT_NAME"), env.get("GITHUB_EVENT_PATH")
     repository = env.get("GITHUB_REPOSITORY")
@@ -295,14 +312,29 @@ def actions_command(env: Mapping[str, str], token: str) -> int:
             file=sys.stderr,
         )
         return 2
-    parsed = parse_event(name, json.loads(Path(path).read_text(encoding="utf-8")))
-    if isinstance(parsed, Ignored):
-        print(f"sift: ignoring event: {parsed.reason}")
-        return 0
+    gh = GitHub(token, repository)
+    if name in POLL_EVENTS:
+        claimed = env.get("SIFT_THUMBS_UP_PR")
+        if not claimed:
+            return thumbs_up_look(gh, env)
+        if not claimed.isdigit():
+            print(f"sift: SIFT_THUMBS_UP_PR {claimed!r} is not a PR number", file=sys.stderr)
+            return 2
+        thumbs_up = claim_override(gh, int(claimed), bot_login(env))
+        if thumbs_up is None:
+            print(f"sift: the thumbs-up on PR {claimed} no longer counts, so Sift did not review it")
+            return 0
+        trigger = thumbs_up
+    else:
+        parsed = parse_event(name, json.loads(Path(path).read_text(encoding="utf-8")))
+        if isinstance(parsed, Ignored):
+            print(f"sift: ignoring event: {parsed.reason}")
+            return 0
+        trigger = parsed
     result = execute(
-        GitHub(token, repository),
+        gh,
         repository,
-        parsed,
+        trigger,
         settings_from(env, token, dry_run=False),
         api_backend(env),
         actions_record_path(env),

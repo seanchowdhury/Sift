@@ -85,7 +85,7 @@ check:
 
 orchestrate:
   # Opt-in multi-agent review. Only a PR that carries this label gets it; every other PR is reviewed as usual.
-  label: "sift:deep"
+  label: "sift:multi-agent"
   # Hard cap on model spend for one orchestrated review. The verifier's share is reserved first.
   max_usd_per_review: 3.0
   # Each agent's task covers at most this many changed files, split by top-level directory.

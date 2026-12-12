@@ -5,7 +5,7 @@ Sift is a low-noise pull request reviewer. It wraps the PR-Agent CLI and adds th
 ## How a run works
 
 ```
-event (pull_request | issue_comment "/sift review")
+event (pull_request | issue_comment "/sift review" | schedule: a thumbs-up on the over-budget comment)
   -> load      .sift.yml + REVIEW.md from the BASE branch, approval mode from SIFT_APPROVALS
   -> scope     skip drafts, bots, forks, ignored and generated files
   -> find      one harness task per lens group (PR-Agent `review`), plus a `rules` pass when REVIEW.md exists; publishing off
@@ -20,7 +20,7 @@ event (pull_request | issue_comment "/sift review")
 
 The core is pure functions over typed values. One shell module, `run.py`, does all GitHub and model I/O and calls the core in order.
 
-A PR that carries the `sift:deep` label swaps the `find` stage for the orchestrated finder, and `merge` is added between `find` and `verify`. See [Orchestrated review](#orchestrated-review).
+A PR that carries the `sift:multi-agent` label swaps the `find` stage for the orchestrated finder, and `merge` is added between `find` and `verify`. See [Orchestrated review](#orchestrated-review).
 
 ## Seam with PR-Agent
 
@@ -195,7 +195,7 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 
 ## Orchestrated review
 
-Opt-in, per PR: only the label in `orchestrate.label` (default `sift:deep`) turns it on. Every other PR gets the single review, with the same tasks, prompts, record and body as before.
+Opt-in, per PR: only the label in `orchestrate.label` (default `sift:multi-agent`) turns it on. Every other PR gets the single review, with the same tasks, prompts, record and body as before.
 
 `plan(pr, finder_files, cfg, context)` returns a `Plan(mode, assignments, reason)`. Single mode holds exactly the tasks `plan_tasks` builds. Orchestrated mode gives each `orchestrate.agents` entry its concerns (`logic`, `security`, `concurrency`, `api_contract`, `tests`; a `pr-agent` entry with none keeps the lens tasks) and cuts the files into areas of at most `max_files_per_task`: one per top-level directory, small directories packed together, a large one numbered in parts. A task hides every changed file outside its area. The plan's mode and reason go in the run record (`orchestration`, omitted for a single review) and the review footer.
 

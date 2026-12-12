@@ -13,8 +13,8 @@ from sift.approval import Mode, approval_marker
 from sift.config import parse_config
 from sift.harness import FinderResult
 from sift.llm import LiteLLMClient
-from sift.render import OVER_BUDGET_MARKER
-from sift.run import RunResult, Settings, Trigger, run
+from sift.render import OVER_BUDGET_MARKER, Override, override_marker
+from sift.run import RunResult, Settings, Trigger, approved_overrides, claim_override, run
 from sift.triage import FINGERPRINT_MARKER
 from sift.usage import RoleUsage
 
@@ -555,6 +555,85 @@ def test_someone_without_write_access_cannot_raise_the_budget(monkeypatch):
     result = sync(run)(gh, trigger, settings(), backend_of(budgets_seen([]), spying_finder(called)))
     assert called == [] and gh.created == [] and gh.issue_comment_log == []
     assert "needs write access" in result.skipped
+
+
+def thumbs_up(login: str, at: str = "2026-01-01T00:05:00Z") -> dict:
+    return {"content": "+1", "user": {"login": login}, "created_at": at}
+
+
+def over_budget_world(monkeypatch, **kw) -> tuple[FakeGitHub, int]:
+    """A PR whose push Sift skipped as over budget, and the id of the comment it posted."""
+    pricey(monkeypatch)
+    gh = world(**kw)
+    go(gh, finder=spying_finder([]))
+    (comment,) = gh.issue_comment_log
+    return gh, comment["id"]
+
+
+def test_a_writers_thumbs_up_on_the_over_budget_comment_starts_one_review_with_its_budget(monkeypatch):
+    gh, comment_id = over_budget_world(monkeypatch, permissions={"maint": "write"})
+    gh.issue_reactions[comment_id] = [thumbs_up("maint")]
+
+    assert approved_overrides(gh, BOT) == [7]
+    trigger = claim_override(gh, 7, BOT)
+
+    assert trigger == Trigger(7, manual=True, actor="maint", budget_usd=4, reaction=True)
+    assert "maint approved this with a thumbs-up" in gh.issue_comment_log[0]["body"]
+    limits: list[float] = []
+    result = sync(run)(gh, trigger, settings(), backend_of(budgets_seen(limits), finder_returning([])))
+    assert limits == [4] and len(gh.created) == 1 and result.record.trigger == "reaction"
+    assert claim_override(gh, 7, BOT) is None, "the same thumbs-up must not start a second run"
+    assert approved_overrides(gh, BOT) == []
+
+
+@pytest.mark.parametrize(
+    ("reaction", "why"),
+    [
+        (thumbs_up("guest"), "the reactor has only read access"),
+        (thumbs_up("maint", at="2025-12-31T23:59:00Z"), "the thumbs-up is older than the latest estimate"),
+        ({**thumbs_up("maint"), "content": "heart"}, "a heart is not a thumbs-up"),
+        (thumbs_up(BOT), "Sift cannot approve its own spending"),
+    ],
+)
+def test_a_thumbs_up_that_does_not_count_starts_nothing(monkeypatch, reaction, why):
+    gh, comment_id = over_budget_world(monkeypatch, permissions={"maint": "write", "guest": "read", BOT: "write"})
+    gh.issue_reactions[comment_id] = [reaction]
+    assert approved_overrides(gh, BOT) == [] and claim_override(gh, 7, BOT) is None, why
+    assert "approved this" not in gh.issue_comment_log[0]["body"]
+
+
+def test_a_thumbs_up_on_the_estimate_for_an_older_commit_starts_nothing(monkeypatch):
+    gh, comment_id = over_budget_world(monkeypatch, permissions={"maint": "write"})
+    gh.pr = make_pr(head_sha="f" * 40)
+    gh.issue_reactions[comment_id] = [thumbs_up("maint")]
+    assert approved_overrides(gh, BOT) == [] and claim_override(gh, 7, BOT) is None
+
+
+def test_a_push_between_the_look_and_the_review_voids_the_thumbs_up(monkeypatch):
+    gh, comment_id = over_budget_world(monkeypatch, permissions={"maint": "write"})
+    gh.issue_reactions[comment_id] = [thumbs_up("maint")]
+    assert approved_overrides(gh, BOT) == [7]
+
+    gh.clock = "2026-01-01T00:10:00Z"
+    go(gh, finder=spying_finder([]))  # the push's run rewrites the comment with a new estimate
+
+    assert claim_override(gh, 7, BOT) is None and gh.created == []
+
+
+def test_a_fork_pr_never_spends_keys_on_a_thumbs_up():
+    gh = world(pr=make_pr(head_repo="stranger/widgets"), permissions={"maint": "admin"})
+    gh.create_issue_comment(7, override_marker(Override(HEAD, 10.0)))
+    gh.issue_reactions[gh.issue_comment_log[0]["id"]] = [thumbs_up("maint")]
+    assert approved_overrides(gh, BOT) == [] and claim_override(gh, 7, BOT) is None
+
+
+def test_only_sifts_own_comment_can_offer_an_override():
+    gh = world(permissions={"maint": "admin"})
+    gh.issue_comment_log.append(
+        {"id": 1, "body": override_marker(Override(HEAD, 10.0)), "user": {"login": "maint"}, "updated_at": gh.clock}
+    )
+    gh.issue_reactions[1] = [thumbs_up("maint")]
+    assert approved_overrides(gh, BOT) == [] and claim_override(gh, 7, BOT) is None
 
 
 def test_a_dry_run_over_the_budget_posts_nothing(monkeypatch):

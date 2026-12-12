@@ -103,7 +103,7 @@ def test_a_budget_comment_is_capped_by_max_override_usd():
 def test_orchestration_defaults_to_the_deep_label_a_three_dollar_cap_and_two_agents():
     cfg = parse_config(None)
     assert (cfg.orchestrate.label, cfg.orchestrate.max_usd_per_review, cfg.orchestrate.max_files_per_task) == (
-        "sift:deep",
+        "sift:multi-agent",
         3.0,
         25,
     )

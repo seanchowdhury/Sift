@@ -70,7 +70,7 @@ mappings:
     finder: openai/gpt-6-luna
     verifier: openai/gpt-6-luna
     summarizer: openai/gpt-6-luna
-  # Orchestrated finders (PRs get the `sift:deep` label). Each reviews with the verifier and summarizer of
+  # Orchestrated finders (PRs get the `sift:multi-agent` label). Each reviews with the verifier and summarizer of
   # sonnet-opus and a $3 cap per review. They need the coding agent CLIs the workflow installs for them.
   # PR-Agent alone, through the orchestrated plan: the baseline for the other three.
   pr-agent-deep:

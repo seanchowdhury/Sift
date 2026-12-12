@@ -4,13 +4,13 @@ from sift.config import parse_config
 from sift.harness import plan_tasks
 from sift.plan import ROOT_AREA, plan, split_areas
 
-DEEP = make_pr(labels=("sift:deep",))
+DEEP = make_pr(labels=("sift:multi-agent",))
 
 
 def test_a_pr_without_the_label_plans_exactly_todays_tasks():
     cfg = parse_config("review:\n  level: deep", guidance="Rule A")
     result = plan(make_pr(labels=("bug",)), ["src/a.py"], cfg, "ctx", hidden=("gen.py",))
-    assert result.mode == "single" and "no `sift:deep` label" in result.reason
+    assert result.mode == "single" and "no `sift:multi-agent` label" in result.reason
     (assignment,) = result.assignments
     assert assignment.agent.harness == "pr-agent"
     assert list(assignment.tasks) == plan_tasks(cfg, ("gen.py",))
@@ -18,7 +18,7 @@ def test_a_pr_without_the_label_plans_exactly_todays_tasks():
 
 def test_the_label_is_the_only_trigger_and_matches_regardless_of_case():
     cfg = parse_config(None)
-    assert plan(make_pr(labels=("Sift:Deep",)), ["a.py"], cfg).mode == "orchestrated"
+    assert plan(make_pr(labels=("Sift:Multi-Agent",)), ["a.py"], cfg).mode == "orchestrated"
     assert plan(make_pr(additions=9000), ["a.py"], cfg).mode == "single"
     custom = parse_config("orchestrate:\n  label: review:deep")
     assert plan(DEEP, ["a.py"], custom).mode == "single"

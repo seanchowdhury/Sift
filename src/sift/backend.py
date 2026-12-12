@@ -15,7 +15,7 @@ from sift.agents import AGENTS, AgentModelClient, AgentRunner, AgentSpec, subpro
 from sift.finder import pr_agent_finder
 from sift.harness import Finder
 from sift.llm import LiteLLMClient, ModelFactory
-from sift.orchestrator import Orchestrator
+from sift.orchestrator import Orchestrator, orchestrator
 from sift.usage import Billing, subscription_note
 
 
@@ -38,7 +38,7 @@ class Backend:
 
 
 def api_backend(env: Mapping[str, str]) -> Backend:
-    return Backend("pr-agent", LiteLLMClient, partial(pr_agent_finder, base_env=env), "api")
+    return Backend("pr-agent", LiteLLMClient, partial(pr_agent_finder, base_env=env), "api", orchestrator(env))
 
 
 def agent_backend(spec: AgentSpec, env: Mapping[str, str], runner: AgentRunner = subprocess_agent) -> Backend:

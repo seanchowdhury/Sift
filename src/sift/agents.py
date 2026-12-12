@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -21,14 +21,9 @@ from sift.usage import Role
 
 log = logging.getLogger("sift")
 
-STRIPPED_ENV = (
-    "ANTHROPIC_API_KEY",
-    "GITHUB_TOKEN",
-    "GH_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "OPENAI_API_KEY",
-    "GEMINI_API_KEY",
-)
+GITHUB_TOKENS = ("GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN")  # never reach an agent, whatever its billing
+PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY")
+STRIPPED_ENV = (*GITHUB_TOKENS, *PROVIDER_KEYS)
 COMPLETION_TIMEOUT_S = 180.0
 
 
@@ -80,8 +75,11 @@ class AgentCli(Protocol):
     @property
     def name(self) -> str: ...
 
-    async def explore(self, prompt: str, system: str, schema: str, cwd: Path) -> AgentReply:
-        """Read files under `cwd` with read-only tools and answer in the JSON `schema`. No time limit of its own."""
+    async def explore(
+        self, prompt: str, system: str, schema: str, cwd: Path, max_usd: float | None = None
+    ) -> AgentReply:
+        """Read files under `cwd` with read-only tools and answer in the JSON `schema`. No time limit of its own.
+        `max_usd` caps the run's spend for an agent that can; the others ignore it."""
         ...
 
     async def complete(self, prompt: str, system: str) -> AgentReply:
@@ -96,6 +94,8 @@ class AgentSpec:
     defaults: Mapping[Role, str]
     start: Callable[[str, Mapping[str, str], AgentRunner], AgentCli]  # (model, base env, runner)
     metered_env: tuple[str, ...] = ()  # env vars that send the agent's calls to a billed route, not the login
+    api_keys: tuple[str, ...] = ()  # the only provider keys the agent keeps when it is billed to an API key
+    start_api: Callable[[str, Mapping[str, str], AgentRunner], AgentCli] | None = None  # like `start`, billed to a key
 
     def metered_route(self, env: Mapping[str, str]) -> str | None:
         """The variable that would bill the agent's calls to an account, so they are not on a subscription."""
@@ -112,6 +112,14 @@ class AgentSpec:
         return self.defaults[role]
 
 
+def api_env(base: Mapping[str, str], keep: Collection[str]) -> dict[str, str]:
+    """The environment of an agent billed to its own API key: `keep` is the only provider key left in it, and no
+    GitHub token or route that would bill another account."""
+    routes = {name for spec in AGENTS.values() for name in spec.metered_env}
+    drop = {*STRIPPED_ENV, *routes} - set(keep) | set(GITHUB_TOKENS)
+    return {k: v for k, v in base.items() if k not in drop}
+
+
 async def run_agent(
     name: str,
     argv: list[str],
@@ -122,12 +130,17 @@ async def run_agent(
     timeout_s: float | None,
     runner: AgentRunner,
     parse: Callable[[str], AgentReply],
+    strip: Collection[str] = STRIPPED_ENV,
 ) -> AgentReply:
-    """One agent run. Any failure is an `AgentReply` with `error` set, never an exception."""
+    """One agent run. Any failure is an `AgentReply` with `error` set, never an exception. `strip` names the
+    variables left out of its environment, and GitHub tokens are always left out."""
+    removed = {*strip, *GITHUB_TOKENS}
     try:
-        done = await runner(argv, {k: v for k, v in env.items() if k not in STRIPPED_ENV}, cwd, prompt, timeout_s)
+        done = await runner(argv, {k: v for k, v in env.items() if k not in removed}, cwd, prompt, timeout_s)
     except TimeoutError:
         return _failed(f"{name} timed out after {timeout_s:.0f}s" if timeout_s else f"{name} timed out")
+    except FileNotFoundError as error:
+        return _failed(f"{name} could not start: its command is not installed or not on PATH ({error})")
     except OSError as error:
         return _failed(f"{name} could not start: {error}")
     reply = parse(done.stdout)
@@ -199,12 +212,17 @@ class ClaudeCode:
     base_env: Mapping[str, str]
     runner: AgentRunner = subprocess_agent
     name: str = "claude-code"
+    strip: tuple[str, ...] = STRIPPED_ENV
 
     def _argv(self, system: str, *tools: str) -> list[str]:
         return ["claude", "-p", *_CLAUDE_COMMON, "--model", self.model, "--system-prompt", system, "--tools", *tools]
 
-    async def explore(self, prompt: str, system: str, schema: str, cwd: Path) -> AgentReply:
+    async def explore(
+        self, prompt: str, system: str, schema: str, cwd: Path, max_usd: float | None = None
+    ) -> AgentReply:
         argv = [*self._argv(system, "Read,Grep,Glob"), "--json-schema", schema]
+        if max_usd is not None:
+            argv += ["--max-budget-usd", f"{max_usd:.4f}"]
         return await run_agent(
             self.name,
             argv,
@@ -214,6 +232,7 @@ class ClaudeCode:
             timeout_s=None,
             runner=self.runner,
             parse=parse_claude,
+            strip=self.strip,
         )
 
     async def complete(self, prompt: str, system: str) -> AgentReply:
@@ -226,6 +245,7 @@ class ClaudeCode:
             timeout_s=COMPLETION_TIMEOUT_S,
             runner=self.runner,
             parse=parse_claude,
+            strip=self.strip,
         )
 
 
@@ -234,6 +254,10 @@ CLAUDE_CODE = AgentSpec(
     native_prefix="anthropic/",
     defaults={"finder": "claude-sonnet-5-5", "verifier": "claude-haiku-5-5", "summarizer": "claude-haiku-5-5"},
     start=lambda model, env, runner: ClaudeCode(model, env, runner),
+    api_keys=("ANTHROPIC_API_KEY",),
+    start_api=lambda model, env, runner: ClaudeCode(
+        model, api_env(env, ("ANTHROPIC_API_KEY",)), runner, strip=GITHUB_TOKENS
+    ),
     metered_env=(
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_BASE_URL",
@@ -249,6 +273,9 @@ CLAUDE_CODE = AgentSpec(
 )
 
 AGENTS: Mapping[str, AgentSpec] = {spec.name: spec for spec in (CLAUDE_CODE,)}
+HARNESS_SPECS: Mapping[str, AgentSpec] = {
+    spec.name: spec for spec in (CLAUDE_CODE,)
+}  # what an orchestrated review runs
 
 
 class AgentError(RuntimeError):

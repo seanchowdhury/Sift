@@ -156,12 +156,14 @@ class CodingAgentHarness:
     async def review(self, task: ReviewTask, pr: PullRequestFacts, workspace: Workspace | None) -> HarnessResult:
         assert workspace is not None  # `orchestrate` prepares one for a harness with `needs_workspace`
         try:
+            capped = {} if task.budget_usd is None else {"max_usd": task.budget_usd}
             reply = await asyncio.wait_for(
                 self.agent.explore(
                     self.prompt(task, workspace.diff),
                     AGENT_SYSTEM,
                     ORCHESTRATED_SCHEMA if self.related else AGENT_SCHEMA,
                     workspace.root,
+                    **capped,
                 ),
                 task.timeout_s,
             )

@@ -48,7 +48,7 @@ def test_a_labeled_pr_runs_the_orchestrator_under_its_own_cap_and_says_so_in_the
 
     plans = []
 
-    async def orchestrator(pr, cfg, plan, source, token):
+    async def orchestrator(pr, cfg, plan, source, token, limit):
         plans.append(plan)
         return FinderResult(candidates=(make_candidate("app/db.py", 5, title="major one"),))
 
@@ -62,7 +62,7 @@ def test_a_labeled_pr_runs_the_orchestrator_under_its_own_cap_and_says_so_in_the
 
 
 def test_a_manual_budget_below_the_cap_lowers_the_orchestrated_limit():
-    async def orchestrator(pr, cfg, plan, source, token):
+    async def orchestrator(pr, cfg, plan, source, token, limit):
         return FinderResult(candidates=(make_candidate("app/db.py", 5, title="major one"),))
 
     result, _ = go(world("sift:deep"), orchestrator=orchestrator, trigger=Trigger(7, manual=True, budget_usd=2.0))
@@ -70,7 +70,7 @@ def test_a_manual_budget_below_the_cap_lowers_the_orchestrated_limit():
 
 
 def test_a_pr_without_the_label_is_reviewed_as_before_and_its_record_has_no_orchestration():
-    async def orchestrator(pr, cfg, plan, source, token):
+    async def orchestrator(pr, cfg, plan, source, token, limit):
         raise AssertionError("must not run")
 
     result, single_calls = go(world(), orchestrator=orchestrator)
@@ -90,7 +90,7 @@ def test_a_labeled_pr_on_a_backend_that_cannot_orchestrate_gets_the_single_revie
 def test_the_pr_description_reaches_every_orchestrated_task_in_a_fenced_block_but_not_a_single_review():
     plans = []
 
-    async def orchestrator(pr, cfg, plan, source, token):
+    async def orchestrator(pr, cfg, plan, source, token, limit):
         plans.append(plan)
         return FinderResult()
 
@@ -106,7 +106,7 @@ def test_the_pr_description_reaches_every_orchestrated_task_in_a_fenced_block_bu
 def test_orchestrated_candidates_are_merged_before_the_verifier_and_the_count_is_recorded():
     twin = make_candidate("app/db.py", 5, title="major one", body="Wording5 word5 term5 extra5")
 
-    async def orchestrator(pr, cfg, plan, source, token):
+    async def orchestrator(pr, cfg, plan, source, token, limit):
         return FinderResult(candidates=(twin, make_candidate("app/db.py", 6, title="major one", body=twin.body)))
 
     model = verifier_by_title()
@@ -117,3 +117,12 @@ def test_orchestrated_candidates_are_merged_before_the_verifier_and_the_count_is
     assert [r for r in model.roles].count("verifier") == 1
     assert result.record.candidates == 1 and result.record.orchestration.merged == 1
     assert RunRecord.from_json(result.record.to_json()) == result.record
+
+
+def test_a_task_skipped_for_budget_marks_the_review_incomplete():
+    async def orchestrator(pr, cfg, plan, source, token, limit):
+        return FinderResult(completed_passes=1, skipped_passes=1)
+
+    result, _ = go(world("sift:deep"), orchestrator=orchestrator)
+    assert any("skipped" in problem for problem in result.record.incomplete)
+    assert "finder task(s) skipped" in result.review.body

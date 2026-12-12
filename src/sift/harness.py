@@ -71,10 +71,15 @@ class HarnessResult:
     completed: bool = True
     failed_chunks: bool = False
     unreviewed_files: frozenset[str] = frozenset()
+    skipped: bool = False  # not started: its share of the budget was below the minimum
 
     @classmethod
     def failed(cls, task: str, charge: Charge) -> HarnessResult:
         return cls(task, (), charge, completed=False)
+
+    @classmethod
+    def skip(cls, task: str, charge: Charge) -> HarnessResult:
+        return cls(task, (), charge, completed=False, skipped=True)
 
 
 @dataclass(frozen=True)
@@ -189,6 +194,7 @@ class FinderResult:
     candidates: tuple[Candidate, ...] = ()
     failed_passes: int = 0
     completed_passes: int = 0
+    skipped_passes: int = 0
     unreviewed_files: frozenset[str] = frozenset()
     charges: tuple[Charge, ...] = ()  # one per pass that spent anything
 
@@ -196,8 +202,9 @@ class FinderResult:
     def of(cls, results: Sequence[HarnessResult]) -> FinderResult:
         return cls(
             candidates=tuple(c for r in results for c in r.candidates),
-            failed_passes=sum(not r.completed or r.failed_chunks for r in results),
+            failed_passes=sum((not r.completed and not r.skipped) or r.failed_chunks for r in results),
             completed_passes=sum(r.completed for r in results),
+            skipped_passes=sum(r.skipped for r in results),
             unreviewed_files=frozenset().union(*(r.unreviewed_files for r in results)),
             charges=tuple(r.charge for r in results if r.charge.spent),
         )

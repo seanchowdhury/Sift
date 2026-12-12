@@ -435,7 +435,9 @@ def _coverage(finder_result: FinderResult, verified: Sequence, reviewable: set[s
     rejections = [v.verdict for v in verified if isinstance(v.verdict, Rejected)]
     return Coverage(
         failed_passes=finder_result.failed_passes,
-        no_pass_completed=finder_result.failed_passes > 0 and finder_result.completed_passes == 0,
+        no_pass_completed=finder_result.failed_passes + finder_result.skipped_passes > 0
+        and finder_result.completed_passes == 0,
+        skipped_tasks=finder_result.skipped_passes,
         unreviewed_files=tuple(sorted(finder_result.unreviewed_files & reviewable)),
         budget_exhausted=any(r.kind == "budget" for r in rejections),
         verifier_errors=sum(r.kind == "error" for r in rejections),
@@ -559,7 +561,7 @@ async def run(
     budget = Budget(limit)
     client = backend.model_factory(budget)
     if backend.orchestrator is not None and orchestrated:
-        finder_result = await backend.orchestrator(pr, cfg, review_plan, gh, settings.github_token)
+        finder_result = await backend.orchestrator(pr, cfg, review_plan, gh, settings.github_token, limit)
     else:
         finder_result = await backend.finder(pr, cfg, hidden, gh, settings.github_token)
     for charge in finder_result.charges:

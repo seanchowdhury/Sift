@@ -220,6 +220,7 @@ class Coverage:
     budget_exhausted: bool = False
     verifier_errors: int = 0
     threads_unreadable: bool = False
+    skipped_tasks: int = 0
 
     @property
     def problems(self) -> tuple[str, ...]:
@@ -228,6 +229,8 @@ class Coverage:
             found.append("no finder pass completed")
         elif self.failed_passes:
             found.append(f"{self.failed_passes} finder pass(es) failed")
+        if self.skipped_tasks:
+            found.append(f"{self.skipped_tasks} finder task(s) skipped: the budget left each under the minimum")
         if self.unreviewed_files:
             found.append(f"{len(self.unreviewed_files)} file(s) not fully reviewed")
         if self.budget_exhausted:

@@ -34,4 +34,8 @@ jobs:
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
-          approvals: 'off'
+          # Sign in as the Sift GitHub App when these are set. Unset, Sift uses GITHUB_TOKEN.
+          app-id: ${{ vars.SIFT_APP_ID }}
+          app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}
+          # An admin sets this repository variable to `observe` or `on`. Unset means review only.
+          approvals: ${{ vars.SIFT_APPROVALS }}

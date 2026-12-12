@@ -35,7 +35,7 @@ Without an App, Sift uses `GITHUB_TOKEN` and signs in as `github-actions[bot]`. 
 
 ### 2. Add model keys
 
-Add `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` as Actions secrets. The defaults use both. If you change `roles` to use one provider, you need only that key. For OpenAI models, add `OPENAI_API_KEY` and pass it as `openai-api-key`, as the example workflow does.
+Add `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` as Actions secrets. The defaults use both: OpenAI's Astra finds candidates, and Anthropic's Sonnet checks them. If you change `roles` to use one provider, you need only that key. For Gemini models, add `GEMINI_API_KEY` and pass it as `gemini-api-key`, as the example workflow does.
 
 ### 3. Add the workflow
 
@@ -66,9 +66,9 @@ The finder never reads files that match `scope.ignore` or the built-in ignore li
 ## Run it locally
 
 ```
+export OPENAI_API_KEY=...
 export ANTHROPIC_API_KEY=...
-export GEMINI_API_KEY=...
-export OPENAI_API_KEY=...     # only for openai/ models
+export GEMINI_API_KEY=...     # only for gemini/ models
 sift review https://github.com/OWNER/REPO/pull/123
 ```
 
@@ -97,9 +97,9 @@ Every key is optional. Unknown keys are errors.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `roles.finder` | `anthropic/claude-sonnet-5-5` | Model that finds candidates. |
-| `roles.verifier` | `gemini/gemini-3.8-flash` | Model that checks each candidate. |
-| `roles.summarizer` | `gemini/gemini-3.8-flash` | Model that writes the PR summary and classifies a new push for approval reuse. |
+| `roles.finder` | `openai/gpt-6.3-astra` | Model that finds candidates. |
+| `roles.verifier` | `anthropic/claude-sonnet-5-5` | Model that checks each candidate. |
+| `roles.summarizer` | `anthropic/claude-haiku-5-5` | Model that writes the PR summary and classifies a new push for approval reuse. |
 | `review.level` | `standard` | `quick` is one finder pass, `standard` two, `deep` one per lens. |
 | `review.max_inline_findings` | `5` | Cap on inline comments. Major and blocker findings always post inline and use up slots first. Minor and nit findings get what is left. |
 | `review.min_severity` | `minor` | Lower findings never go inline. |

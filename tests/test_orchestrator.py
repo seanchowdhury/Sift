@@ -166,7 +166,8 @@ async def test_overspend_by_an_uncapped_harness_comes_out_of_the_tasks_that_star
     monkeypatch.setattr(orchestrator_module, "MAX_PARALLEL_TASKS", 1)
     # 1M prompt tokens in each PR-Agent task is about $3 at Sonnet's price: far past its grant
     fakes = Fakes(pr_agent_tokens=(1_000_000, 0))
-    result = await find(fakes, tmp_path, limit=3.0)
+    sonnet = parse_config("roles:\n  finder: anthropic/claude-sonnet-5-5\n")
+    result = await find(fakes, tmp_path, limit=3.0, config=sonnet)
 
     assert fakes.pr_agent_calls == 2 and not fakes.claude_calls  # nothing was left for the agent task
     assert result.skipped_passes == 1 and result.completed_passes == 2

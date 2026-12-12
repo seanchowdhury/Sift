@@ -8,12 +8,12 @@ version: 1
 # These ids are examples; use any model your keys can call.
 roles:
   # Finds candidate issues (runs PR-Agent).
-  finder: anthropic/claude-sonnet-5-5
+  finder: openai/gpt-6.3-astra
   # Checks each candidate against the real code. A different vendor from the finder avoids shared blind spots.
-  verifier: gemini/gemini-3.8-flash
+  verifier: anthropic/claude-sonnet-5-5
   # Writes the plain-English PR summary, and classifies a new push when deciding whether an earlier
   # approval still holds.
-  summarizer: gemini/gemini-3.8-flash
+  summarizer: anthropic/claude-haiku-5-5
 
 review:
   # quick: one finder pass. standard: two passes. deep: one pass per lens.

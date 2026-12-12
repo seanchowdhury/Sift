@@ -7,7 +7,16 @@ from pathlib import Path
 from fakes import FakeModel
 
 from benchmark.model import CandidateOut, Case, Issue, Location, Outcome, PostedOut, RoleCost
-from benchmark.score import Finding, JudgmentCache, judge_finding, judge_outcomes, main, render_report, score_all
+from benchmark.score import (
+    Finding,
+    Judged,
+    JudgmentCache,
+    judge_finding,
+    judge_outcomes,
+    main,
+    render_report,
+    score_all,
+)
 from sift.llm import Budget
 
 A = Issue("a", "Off by one", "The loop skips the last item.", "app/loop.py", 10, 12)
@@ -157,7 +166,7 @@ def test_error_skip_and_incomplete_reviews_are_counted():
 
 def test_the_report_has_one_summary_row_per_mapping_and_lists_problems_and_cases():
     report = render_report(judged_set(), CASES)
-    summary = report.split("## Cost by role")[0]
+    summary = report.split("## By stage")[0]
     assert [line.split("|")[1].strip() for line in summary.splitlines() if line.startswith("| good")
             or line.startswith("| weak")] == ["good", "weak"]
     assert "weak on r#1: error, boom" in report
@@ -187,3 +196,15 @@ def test_a_judge_reply_without_json_is_asked_again():
     judge = FakeModel(lambda *_: next(replies))
     assert asyncio.run(judge_finding(judge, "j/m", JudgmentCache(None), CASE, finding())) == "a"
     assert len(judge.calls) == 2
+
+
+def test_stage_metrics_split_the_verifier_verdicts_by_whether_the_candidate_was_a_known_issue():
+    cands = (CandidateOut(Location("app/loop.py", 1, 2), "hit kept", "b", "confirmed"),
+             CandidateOut(Location("app/loop.py", 1, 2), "hit dropped", "b", "unsure"),
+             CandidateOut(Location("app/db.py", 1, 2), "noise kept", "b", "confirmed"),
+             CandidateOut(Location("app/db.py", 1, 2), "noise dropped", "b", "refuted"),
+             CandidateOut(Location("app/db.py", 1, 2), "no answer", "b", "error"))
+    judged = Judged(outcome("m", candidates=cands), (), ("a", "a", None, None, None))
+    (s,) = score_all([judged], CASES)
+    assert (s.candidates_per_pr, s.candidate_hit_rate) == (5.0, 0.4)
+    assert (s.kept_matched, s.rejected_unmatched, s.no_answer) == (0.5, 0.5, 0.2)

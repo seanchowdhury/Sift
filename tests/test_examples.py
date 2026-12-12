@@ -90,7 +90,7 @@ def test_action_uploads_the_run_record_even_after_a_failure_but_only_when_it_exi
     assert look["if"] == "always()"
     assert upload["if"] == "always() && steps.record.outputs.exists == 'true'"
     assert upload["with"]["name"] == (
-        "sift-run-${{ github.event.pull_request.number || github.event.issue.number }}"
+        "sift-run-${{ github.event.pull_request.number || github.event.issue.number || 'thumbs-up' }}"
         "-${{ github.run_id }}-${{ github.run_attempt }}"
     )
     assert upload["with"]["path"] == run_step["env"]["SIFT_RECORD_PATH"] == "${{ runner.temp }}/sift-run.json"

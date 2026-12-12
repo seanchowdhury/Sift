@@ -320,9 +320,45 @@ def render_review(
 
 OVER_BUDGET_MARKER = "<!-- sift:over-budget -->"
 OVERRIDE_HEADROOM = 1.25  # the estimate is within 30% on past runs; suggest a budget a little above it
+_OVERRIDE = re.compile(r"<!-- sift:override head=(?P<head>[0-9a-f]{40}) budget=(?P<usd>[0-9.]+) -->")
 
 
-def over_budget_comment(estimate_usd: float, limit_usd: float, max_override_usd: float, *, mechanical: int) -> str:
+@dataclass(frozen=True)
+class Override:
+    """What a thumbs-up on an over-budget comment approves: one review of `head_sha` with `budget_usd`."""
+
+    head_sha: str
+    budget_usd: float
+
+
+def override_marker(override: Override) -> str:
+    return f"<!-- sift:override head={override.head_sha} budget={override.budget_usd:g} -->"
+
+
+def parse_override(body: str) -> Override | None:
+    """The override a thumbs-up on this comment would approve, or None when it offers none."""
+    match = _OVERRIDE.search(body)
+    if not match:
+        return None
+    try:
+        budget = float(match["usd"])
+    except ValueError:
+        return None
+    return Override(match["head"], budget) if math.isfinite(budget) and budget > 0 else None
+
+
+def claimed_comment(body: str, approver: str, override: Override) -> str:
+    """The over-budget comment once a thumbs-up started its review. Without the override marker, a later
+    thumbs-up does nothing until Sift posts a new estimate."""
+    note = (
+        f"**{approver} approved this with a thumbs-up. Sift is reviewing it with a ${override.budget_usd:.2f} budget.**"
+    )
+    return _OVERRIDE.sub(note, body, count=1)
+
+
+def over_budget_comment(
+    estimate_usd: float, limit_usd: float, max_override_usd: float, *, mechanical: int, head_sha: str
+) -> str:
     """The PR comment for a review Sift did not start because its estimate is over the budget."""
     parts = [
         f"Sift did not review this PR. It estimates the review at about **${estimate_usd:.2f}**, "
@@ -335,8 +371,12 @@ def over_budget_comment(estimate_usd: float, limit_usd: float, max_override_usd:
     suggested = min(math.ceil(estimate_usd * OVERRIDE_HEADROOM), max_override_usd)
     if estimate_usd <= max_override_usd:
         command = f"/sift review --budget {suggested:g}"
-        parts.append(f"Someone with write access can run it anyway with this comment:\n\n```\n{command}\n```")
+        parts.append(
+            f"Someone with write access can run it anyway with up to ${suggested:g}: react 👍 to this comment "
+            f"(Sift checks for one every few minutes), or comment:\n\n```\n{command}\n```"
+        )
         parts.append(f"<sub>A comment can allow up to ${max_override_usd:.2f} (`budget.max_override_usd`).</sub>")
+        parts.append(override_marker(Override(head_sha, float(suggested))))
     else:
         parts.append(
             f"That is more than a comment can allow (${max_override_usd:.2f}, `budget.max_override_usd` in "

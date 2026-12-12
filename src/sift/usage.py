@@ -19,7 +19,7 @@ from sift.render import CheckOutput
 SCHEMA_VERSION = 1
 
 Role = Literal["finder", "verifier", "summarizer"]
-TriggerKind = Literal["pull_request", "comment", "cli"]
+TriggerKind = Literal["pull_request", "comment", "reaction", "cli"]
 Outcome = Literal["reviewed", "skipped", "error"]
 Billing = Literal["api", "subscription"]
 

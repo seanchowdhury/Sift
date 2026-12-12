@@ -23,11 +23,13 @@ from sift.backend import Backend, BackendError, api_backend, backend_for
 from sift.github import GitHub
 from sift.render import secret_values
 from sift.report import build_report
-from sift.run import RunResult, Settings, Trigger, run, trigger_kind, utc_now
+from sift.run import RunResult, Settings, Trigger, pending_override, run, trigger_kind, utc_now
 from sift.threads import Resolve, ThreadPlan
 from sift.usage import RunRecord, error_record, render_summary
 
 PR_EVENT_ACTIONS = frozenset({"opened", "synchronize", "ready_for_review", "reopened"})
+# Events with no PR: Sift looks for a thumbs-up on an over-budget comment, since a reaction fires no event.
+POLL_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 COMMAND = re.compile(r"^\s*/sift review(\s|$)")
 BUDGET_FLAG = re.compile(r"--budget\b(?:=|\s+)?\$?(?P<usd>\S*)")
 REPOSITORY = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -205,10 +207,14 @@ def report_command(args: argparse.Namespace, token: str) -> int:
     return 0
 
 
+def bot_login(env: Mapping[str, str]) -> str:
+    return env.get("SIFT_BOT_LOGIN") or DEFAULT_BOT_LOGIN
+
+
 def settings_from(env: Mapping[str, str], token: str, *, dry_run: bool) -> Settings:
     return Settings(
         mode=Mode.parse(env.get("SIFT_APPROVALS")),
-        bot_login=env.get("SIFT_BOT_LOGIN") or DEFAULT_BOT_LOGIN,
+        bot_login=bot_login(env),
         github_token=token,
         dry_run=dry_run,
         secrets=secret_values(env, [token]),
@@ -295,14 +301,22 @@ def actions_command(env: Mapping[str, str], token: str) -> int:
             file=sys.stderr,
         )
         return 2
-    parsed = parse_event(name, json.loads(Path(path).read_text(encoding="utf-8")))
-    if isinstance(parsed, Ignored):
-        print(f"sift: ignoring event: {parsed.reason}")
-        return 0
+    gh = GitHub(token, repository)
+    if name in POLL_EVENTS:
+        trigger = pending_override(gh, bot_login(env))
+        if trigger is None:
+            print("sift: no over-budget review has a thumbs-up to run")
+            return 0
+    else:
+        parsed = parse_event(name, json.loads(Path(path).read_text(encoding="utf-8")))
+        if isinstance(parsed, Ignored):
+            print(f"sift: ignoring event: {parsed.reason}")
+            return 0
+        trigger = parsed
     result = execute(
-        GitHub(token, repository),
+        gh,
         repository,
-        parsed,
+        trigger,
         settings_from(env, token, dry_run=False),
         api_backend(env),
         actions_record_path(env),

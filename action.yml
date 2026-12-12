@@ -116,6 +116,6 @@ runs:
       if: always() && steps.record.outputs.exists == 'true'
       uses: actions/upload-artifact@v7
       with:
-        name: sift-run-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+        name: sift-run-${{ github.event.pull_request.number || github.event.issue.number || 'thumbs-up' }}-${{ github.run_id }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/sift-run.json
         retention-days: ${{ inputs.record-retention-days }}

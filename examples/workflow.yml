@@ -7,6 +7,11 @@ on:
     types: [opened, synchronize, ready_for_review, reopened, labeled]
   issue_comment:
     types: [created]
+  # A reaction fires no workflow event, so Sift looks every 10 minutes for a thumbs-up on its over-budget
+  # comment. Each look is one short job; delete these two triggers to turn the thumbs-up off.
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
 
 permissions:
   # GitHub only lets a token resolve review threads with contents: write. With read, Sift still reviews
@@ -17,18 +22,22 @@ permissions:
 
 jobs:
   sift:
-    # Fork PRs never get secrets, so Sift skips them. A `/sift review` comment runs a review on demand.
+    # Fork PRs never get secrets, so Sift skips them. A `/sift review` comment runs a review on demand, and a
+    # scheduled look runs one that a writer approved with a thumbs-up. Sift itself refuses fork PRs on every path.
     if: >-
       (github.event_name == 'pull_request' &&
        (github.event.action != 'labeled' || github.event.label.name == 'sift:deep') &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
-       startsWith(github.event.comment.body, '/sift review'))
+       startsWith(github.event.comment.body, '/sift review')) ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     concurrency:
-      group: sift-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: true
+      # The thumbs-up look shares one group and is never cancelled, so a new look cannot stop a review it started.
+      group: sift-${{ github.event.pull_request.number || github.event.issue.number || 'thumbs-up' }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'issue_comment' }}
     steps:
       - uses: OWNER/sift@v1 # replace OWNER with the account that hosts Sift
         with:

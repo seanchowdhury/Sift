@@ -221,6 +221,14 @@ class GitHub:
     def issue_comments(self, number: int) -> list[dict]:
         return list(self._paginate(f"/issues/{number}/comments"))
 
+    def issue_comment_reactions(self, comment_id: int) -> list[dict]:
+        return list(self._paginate(f"/issues/comments/{comment_id}/reactions", limit=200))
+
+    def open_pull_numbers(self) -> list[int]:
+        """Numbers of the repository's open PRs, newest first."""
+        numbers = (p.get("number") for p in self._paginate("/pulls", limit=500) if isinstance(p, dict))
+        return [n for n in numbers if isinstance(n, int)]
+
     def create_issue_comment(self, number: int, body: str) -> None:
         self._json("POST", f"/issues/{number}/comments", json={"body": body})
 

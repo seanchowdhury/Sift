@@ -45,8 +45,10 @@ from sift.render import (
     CheckOutput,
     RenderedReview,
     check_output,
+    claimed_comment,
     one_line,
     over_budget_comment,
+    parse_override,
     patch_lines,
     redact,
     redact_check,
@@ -92,6 +94,8 @@ class GitHubApi(Protocol):
     def comment_reactions(self, comment_id: int) -> list[dict]: ...
     def issue(self, number: int) -> tuple[str, str] | None: ...
     def issue_comments(self, number: int) -> list[dict]: ...
+    def issue_comment_reactions(self, comment_id: int) -> list[dict]: ...
+    def open_pull_numbers(self) -> list[int]: ...
     def create_issue_comment(self, number: int, body: str) -> None: ...
     def update_issue_comment(self, comment_id: int, body: str) -> None: ...
     def review_threads(self, number: int) -> list[dict]: ...
@@ -108,12 +112,14 @@ class GitHubApi(Protocol):
 
 @dataclass(frozen=True)
 class Trigger:
-    """`budget_usd` is what a `/sift review --budget N` asked for. Only a manual run carries one."""
+    """`budget_usd` is what a `/sift review --budget N` or a thumbs-up on the over-budget comment allowed.
+    Only a manual run carries one. `reaction` marks a run that a thumbs-up started."""
 
     pr_number: int
     manual: bool
     actor: str | None = None
     budget_usd: float | None = None
+    reaction: bool = False
 
 
 @dataclass(frozen=True)
@@ -169,7 +175,9 @@ class RunResult:
 def trigger_kind(trigger: Trigger) -> TriggerKind:
     if not trigger.manual:
         return "pull_request"
-    return "comment" if trigger.actor is not None else "cli"
+    if trigger.actor is None:
+        return "cli"
+    return "reaction" if trigger.reaction else "comment"
 
 
 def utc_now() -> datetime:
@@ -401,6 +409,60 @@ def _post_over_budget(gh: GitHubApi, pr: PullRequestFacts, bot_login: str, body:
         log.warning("could not post the over-budget comment: %s", error)
 
 
+def pending_override(gh: GitHubApi, bot_login: str) -> Trigger | None:
+    """The first open PR whose over-budget comment someone with write access gave a thumbs-up, as a run to start.
+
+    GitHub fires no workflow event for a reaction, so a scheduled run calls this. A thumbs-up counts only when it
+    is newer than the comment's last edit, since each push rewrites the comment with a new estimate, and only
+    while the comment's estimate is for the PR's head commit. Sift removes the override from the comment before
+    the run starts, so the same thumbs-up never starts a second run. Fork PRs never count.
+    """
+    for number in gh.open_pull_numbers():
+        comments = [c for c in gh.issue_comments(number) if _is_bot(c, bot_login)]
+        offered = [(c, o) for c in comments if (o := parse_override(str(c.get("body") or ""))) is not None]
+        if not offered:
+            continue
+        comment, override = offered[-1]
+        comment_id, edited = comment.get("id"), _timestamp(comment.get("updated_at"))
+        if not isinstance(comment_id, int) or edited is None:
+            continue
+        pr = gh.pull_request(number)
+        if pr.is_fork or pr.head_sha != override.head_sha:
+            continue
+        approver = _approver(gh, gh.issue_comment_reactions(comment_id), edited, bot_login)
+        if approver is None:
+            continue
+        try:
+            gh.update_issue_comment(comment_id, claimed_comment(str(comment.get("body") or ""), approver, override))
+        except GitHubError as error:
+            log.warning("could not mark the thumbs-up on PR %s as used, so Sift did not start it: %s", number, error)
+            continue
+        log.info("%s approved the over-budget review of PR %s with a thumbs-up", approver, number)
+        return Trigger(number, manual=True, actor=approver, budget_usd=override.budget_usd, reaction=True)
+    return None
+
+
+def _approver(gh: GitHubApi, reactions: Sequence[Mapping], edited: datetime, bot_login: str) -> str | None:
+    """The first user with write access whose thumbs-up came after the comment's last edit."""
+    for reaction in reactions:
+        login = (reaction.get("user") or {}).get("login")
+        at = _timestamp(reaction.get("created_at"))
+        if reaction.get("content") != "+1" or not isinstance(login, str) or at is None or at < edited:
+            continue
+        if login.lower() != bot_login.lower() and gh.permission(login) in WRITE_ROLES:
+            return login
+    return None
+
+
+def _timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def _dismiss_unreviewed_approval(gh: GitHubApi, pr: PullRequestFacts, settings: Settings) -> None:
     """An approval of an earlier commit must not cover changes Sift did not review. Dismissing it leaves it stale,
     so a later review can approve again under the reuse rule."""
@@ -560,7 +622,9 @@ async def run(
     if cost and cost.usd > limit:
         reason = f"the review is estimated at ${cost.usd:.2f}, over the ${limit:.2f} budget"
         if not settings.dry_run:
-            body = over_budget_comment(cost.usd, limit, cfg.budget.max_override_usd, mechanical=len(scope.mechanical))
+            body = over_budget_comment(
+                cost.usd, limit, cfg.budget.max_override_usd, mechanical=len(scope.mechanical), head_sha=pr.head_sha
+            )
             await asyncio.to_thread(_post_over_budget, gh, pr, settings.bot_login, body)
             await asyncio.to_thread(_dismiss_unreviewed_approval, gh, pr, settings)
         check = await asyncio.to_thread(_skip, gh, pr, settings, reason, conclusion="neutral", title="Over budget")

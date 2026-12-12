@@ -30,8 +30,10 @@ from sift.approval import (
     reuse_outcome,
 )
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
-from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triage, Verified
+from sift.context import PrDescription
+from sift.domain import ChangedFile, Coverage, PrSummary, PullRequestFacts, Rejected, Triage, Verified
 from sift.estimate import estimate
+from sift.explain import summarize
 from sift.github import GitHubError
 from sift.harness import FinderResult
 from sift.llm import Budget, BudgetExceeded, ModelClient, token_price_usd
@@ -85,6 +87,7 @@ class GitHubApi(Protocol):
     def reviews(self, number: int) -> list[dict]: ...
     def review_comments(self, number: int) -> list[dict]: ...
     def comment_reactions(self, comment_id: int) -> list[dict]: ...
+    def issue(self, number: int) -> tuple[str, str] | None: ...
     def issue_comments(self, number: int) -> list[dict]: ...
     def create_issue_comment(self, number: int, body: str) -> None: ...
     def update_issue_comment(self, comment_id: int, body: str) -> None: ...
@@ -129,6 +132,8 @@ class Findings:
     pr_url: str = ""
     mechanical: int = 0
     unpriced: tuple[str, ...] = ()
+    summary: PrSummary | None = None
+    summary_failed: bool = False
 
     @property
     def threads_resolved(self) -> int:
@@ -539,6 +544,9 @@ async def run(
             usd=token_price_usd(cfg.roles.finder, finder_result.prompt_tokens, finder_result.completion_tokens),
         )
 
+    context = ""
+    if cfg.explain.findings or cfg.explain.summary:
+        context = await asyncio.to_thread(PrDescription(gh.issue).context, pr)
     verified = await verify_all(
         finder_result.candidates,
         model=cfg.roles.verifier,
@@ -546,6 +554,8 @@ async def run(
         read_file=lambda path: gh.file_text(path, pr.head_sha),
         reviewable=reviewable,
         guidance=cfg.guidance,
+        explain=cfg.explain.findings,
+        context=context,
     )
     coverage = _coverage(finder_result, verified, reviewable)
 
@@ -590,6 +600,15 @@ async def run(
         mechanical=len(scope.mechanical),
         unpriced=tuple(sorted({*cost.unpriced, *budget.unpriced})),
     )
+    if cfg.explain.summary and not coverage.no_pass_completed:
+        summary = await summarize(
+            client,
+            cfg.roles.summarizer,
+            context=context,
+            files=scope.files,
+            findings=result.inline + result.summary,
+        )
+        findings = replace(findings, summary=summary, summary_failed=summary is None)
     check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
     if settings.dry_run:
         findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
@@ -635,6 +654,8 @@ def _render(
         earlier_open=findings.earlier_open,
         mechanical=findings.mechanical,
         unpriced=findings.unpriced,
+        summary=findings.summary,
+        summary_failed=findings.summary_failed,
     )
     return rendered, event
 

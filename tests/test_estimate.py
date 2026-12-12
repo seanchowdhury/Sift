@@ -55,12 +55,20 @@ def test_a_file_without_a_patch_is_sized_from_its_line_counts():
 def test_finder_and_verifier_are_priced_at_their_own_models():
     calls: list[tuple[str, int, int]] = []
     result = estimate([make_file("a.py", patch(100))], CONFIG, tokens_price(calls))
-    assert [model for model, *_ in calls] == ["acme/finder", "acme/verifier"]
-    assert result.usd == result.finder_usd + result.verifier_usd > 0
+    assert [model for model, *_ in calls] == ["acme/finder", "acme/verifier", CONFIG.roles.summarizer]
+    assert result.usd == result.finder_usd + result.verifier_usd + result.summarizer_usd > 0
 
 
 def test_an_unpriced_model_estimates_nothing_and_is_named():
     result = estimate(
         [make_file("a.py", patch(5000))], CONFIG, lambda model, *_: None if model == "acme/finder" else 0.5
     )
-    assert (result.usd, result.unpriced) == (0.5, ("acme/finder",))
+    assert (result.usd, result.unpriced) == (1.0, ("acme/finder",))
+
+
+def test_the_plain_english_layers_are_priced_only_when_they_are_on():
+    files = [make_file("a.py", patch(100))]
+    off = parse_config("explain:\n  findings: false\n  summary: false\n")
+    assert (
+        cost(files, off) < cost(files, parse_config("explain:\n  summary: false\n")) < cost(files, parse_config(None))
+    )

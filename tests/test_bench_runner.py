@@ -68,7 +68,7 @@ def test_a_dry_run_becomes_an_outcome_with_candidates_posted_findings_and_cost()
     assert gh.created == [] and gh.checks == []
     assert [c.verdict for c in outcome.candidates] == ["confirmed", "confirmed"]
     assert [(p.where.start, p.severity, p.inline) for p in outcome.posted] == [(5, "major", True), (30, "nit", False)]
-    assert outcome.cost["verifier"].calls == 2 and outcome.usd == pytest.approx(0.02)
+    assert outcome.cost["verifier"].calls == 2 and outcome.usd == pytest.approx(0.03)
     assert outcome.seconds == 12.3
     assert Outcome.from_json(outcome.to_json()) == outcome
 

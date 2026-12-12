@@ -409,13 +409,17 @@ async def _reuse_outcome(
     rule = parse_reuse_rule(cfg.approval.reuse)
     if prior.commit == pr.head_sha:
         return reuse_outcome(rule, commit_present=True, intent=Intent.IDENTICAL, review_passed=policy_passed)
-    if prior.commit not in gh.pr_commit_shas(pr.number):
+    if prior.commit not in await asyncio.to_thread(gh.pr_commit_shas, pr.number):
         return ReuseOutcome(commit_present=False, intent=Intent.NEW, allowed=False)
+    earlier_pr_diff, head_pr_diff = await asyncio.gather(
+        asyncio.to_thread(gh.compare_diff, pr.base_sha, prior.commit),
+        asyncio.to_thread(gh.compare_diff, pr.base_sha, pr.head_sha),
+    )
     intent = await classify_intent(
         client,
         cfg.roles.summarizer,
-        earlier_pr_diff=gh.compare_diff(pr.base_sha, prior.commit),
-        head_pr_diff=gh.compare_diff(pr.base_sha, pr.head_sha),
+        earlier_pr_diff=earlier_pr_diff,
+        head_pr_diff=head_pr_diff,
         fetch_delta=lambda: gh.compare_diff(prior.commit, pr.head_sha),
     )
     return reuse_outcome(rule, commit_present=True, intent=intent, review_passed=policy_passed)
@@ -446,7 +450,7 @@ async def run(
     now: Clock = utc_now,
 ) -> RunResult:
     started_at = now()
-    pr = gh.pull_request(trigger.pr_number)
+    pr = await asyncio.to_thread(gh.pull_request, trigger.pr_number)
 
     def finish(
         *,
@@ -495,23 +499,31 @@ async def run(
         )
 
     if trigger.manual and trigger.actor is not None:
-        role = gh.permission(trigger.actor)
+        role = await asyncio.to_thread(gh.permission, trigger.actor)
         if role not in WRITE_ROLES:
             return finish(skipped=f"{trigger.actor} has {role} permission; `/sift review` needs write access")
 
-    files = gh.changed_files(pr.number)
+    files, config_text, guidance_text = await asyncio.gather(
+        asyncio.to_thread(gh.changed_files, pr.number),
+        asyncio.to_thread(gh.file_text, CONFIG_PATH, pr.base_sha),
+        asyncio.to_thread(gh.file_text, GUIDANCE_PATH, pr.base_sha),
+    )
     try:
-        cfg = parse_config(gh.file_text(CONFIG_PATH, pr.base_sha), gh.file_text(GUIDANCE_PATH, pr.base_sha))
+        cfg = parse_config(config_text, guidance_text)
     except ConfigError as error:
         reason = f"{CONFIG_PATH} on the base branch is invalid: {error}"
         return finish(
-            skipped=reason, check=_skip(gh, pr, settings, reason, conclusion="failure", title="Invalid config")
+            skipped=reason,
+            check=await asyncio.to_thread(
+                _skip, gh, pr, settings, reason, conclusion="failure", title="Invalid config"
+            ),
         )
 
     scope = decide_scope(pr, files, cfg.scope, manual=trigger.manual)
     if not scope.review:
         return finish(
-            skipped=scope.reason, check=_skip(gh, pr, settings, scope.reason, conclusion="neutral", title="Skipped")
+            skipped=scope.reason,
+            check=await asyncio.to_thread(_skip, gh, pr, settings, scope.reason, conclusion="neutral", title="Skipped"),
         )
     reviewable = {f.path for f in scope.files}
 
@@ -521,9 +533,10 @@ async def run(
         reason = f"the review is estimated at ${cost.usd:.2f}, over the ${limit:.2f} budget"
         if not settings.dry_run:
             body = over_budget_comment(cost.usd, limit, cfg.budget.max_override_usd, mechanical=len(scope.mechanical))
-            _post_over_budget(gh, pr, settings.bot_login, body)
-            _dismiss_unreviewed_approval(gh, pr, settings)
-        return finish(skipped=reason, check=_skip(gh, pr, settings, reason, conclusion="neutral", title="Over budget"))
+            await asyncio.to_thread(_post_over_budget, gh, pr, settings.bot_login, body)
+            await asyncio.to_thread(_dismiss_unreviewed_approval, gh, pr, settings)
+        check = await asyncio.to_thread(_skip, gh, pr, settings, reason, conclusion="neutral", title="Over budget")
+        return finish(skipped=reason, check=check)
 
     budget = Budget(limit)
     client = model_factory(budget)
@@ -549,9 +562,13 @@ async def run(
     )
     coverage = _coverage(finder_result, verified, reviewable)
 
-    reviews, comments = gh.reviews(pr.number), gh.review_comments(pr.number)
-    previous, dismissed = _earlier_fingerprints(gh, pr, reviews, comments, settings.bot_login)
-    earlier = _read_threads(gh, pr, comments, settings.bot_login)
+    reviews, comments = await asyncio.gather(
+        asyncio.to_thread(gh.reviews, pr.number), asyncio.to_thread(gh.review_comments, pr.number)
+    )
+    (previous, dismissed), earlier = await asyncio.gather(
+        asyncio.to_thread(_earlier_fingerprints, gh, pr, reviews, comments, settings.bot_login),
+        asyncio.to_thread(_read_threads, gh, pr, comments, settings.bot_login),
+    )
     coverage = replace(coverage, threads_unreadable=earlier is None)
     earlier = earlier or []
     dismissed |= {t.fingerprint for t in earlier if t.state == "resolved_by_person"}
@@ -560,7 +577,8 @@ async def run(
 
     refound = {f.fingerprint for f in result.carried}
     unchecked = [t for t in earlier if t.state in ("open", "resolved_ignored") and t.fingerprint not in refound]
-    rechecks = await _recheck(gh, pr, cfg, client, _threads_to_recheck(gh, pr.head_sha, unchecked))
+    due = await asyncio.to_thread(_threads_to_recheck, gh, pr.head_sha, unchecked)
+    rechecks = await _recheck(gh, pr, cfg, client, due)
     thread_plan = plan(earlier, refound, rechecks, pr.head_sha)
 
     changed_paths = [p for f in files for p in (f.path, f.previous_path) if p]
@@ -595,9 +613,9 @@ async def run(
         findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
         rendered, event = _render(findings, action, prior, pr)
     else:
-        findings = replace(findings, resolved=_apply_threads(gh, pr, thread_plan))
-        rendered, event, action = _publish(gh, pr, findings, action, prior, check)
-        _hide_older(gh, reviews, comments, findings.resolved, settings.bot_login)
+        findings = replace(findings, resolved=await asyncio.to_thread(_apply_threads, gh, pr, thread_plan))
+        rendered, event, action = await asyncio.to_thread(_publish, gh, pr, findings, action, prior, check)
+        await asyncio.to_thread(_hide_older, gh, reviews, comments, findings.resolved, settings.bot_login)
     return finish(
         review=rendered,
         event=event,

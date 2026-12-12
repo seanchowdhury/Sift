@@ -16,6 +16,7 @@ Intents are ordered: identical < same_intent < small_extension < new.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -389,7 +390,7 @@ async def classify_intent(
         return Intent.NEW
     if normalize_diff(earlier_pr_diff) == normalize_diff(head_pr_diff):
         return Intent.IDENTICAL
-    delta = fetch_delta()
+    delta = await asyncio.to_thread(fetch_delta)
     if delta is None or max(len(earlier_pr_diff), len(delta)) > MAX_INTENT_DIFF_CHARS:
         return Intent.NEW
     try:

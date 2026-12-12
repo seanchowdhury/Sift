@@ -45,6 +45,7 @@ class HarnessResult:
     unreviewed_files: frozenset[str]
     prompt_tokens: int
     completion_tokens: int
+    usd: float | None = None  # what the harness says the pass cost; None prices the tokens with LiteLLM
 
 
 class Harness(Protocol):
@@ -101,6 +102,7 @@ class FinderResult:
     unreviewed_files: frozenset[str] = frozenset()
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    usd: float | None = None
 
     @classmethod
     def of(cls, results: Sequence[HarnessResult]) -> FinderResult:
@@ -111,6 +113,7 @@ class FinderResult:
             unreviewed_files=frozenset().union(*(r.unreviewed_files for r in results)),
             prompt_tokens=sum(r.prompt_tokens for r in results),
             completion_tokens=sum(r.completion_tokens for r in results),
+            usd=None if any(r.usd is None for r in results) else sum(r.usd or 0.0 for r in results),
         )
 
 

@@ -21,10 +21,13 @@ SCHEMA_VERSION = 1
 Role = Literal["finder", "verifier", "summarizer"]
 TriggerKind = Literal["pull_request", "comment", "cli"]
 Outcome = Literal["reviewed", "skipped", "error"]
+Billing = Literal["api", "subscription"]
 
 ROLES: tuple[Role, ...] = get_args(Role)
 TRIGGER_KINDS: tuple[TriggerKind, ...] = get_args(TriggerKind)
 OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
+BILLINGS: tuple[Billing, ...] = get_args(Billing)
+SUBSCRIPTION_NOTE = "API-equivalent, billed to your Claude Code login, not capped"
 
 
 class RecordError(ValueError):
@@ -74,6 +77,7 @@ class RunRecord:
     dry_run: bool
     threads_resolved: int = 0
     threads_still_open: int = 0
+    billing: Billing = "api"
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2) + "\n"
@@ -151,6 +155,7 @@ def _parse(data: Mapping[str, Any]) -> RunRecord:
         usage={role: _role_usage(role, raw) for role, raw in usage.items()},
         total_usd=float(_field(data, "total_usd", (int, float))),
         dry_run=_field(data, "dry_run", bool),
+        billing=_choice(data, "billing", BILLINGS) if "billing" in data else "api",
     )
 
 
@@ -176,7 +181,7 @@ def build_record(
     skipped: str | None = None, error: str | None = None, files_reviewed: int = 0, candidates: int = 0,
     verified: Sequence[Verified] = (), triage: Triage | None = None, coverage: Coverage = NO_COVERAGE,
     action: Action = NO_ACTION, check: CheckOutput | None = None, threads_resolved: int = 0,
-    threads_still_open: int = 0,
+    threads_still_open: int = 0, billing: Billing = "api",
 ) -> RunRecord:
     rejections = Counter(v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
     inline = len(triage.inline) if triage else 0
@@ -193,16 +198,24 @@ def build_record(
         approval_action=_ACTIONS[type(action)], approval_reason=_action_reason(action),
         check_conclusion=check.conclusion if check else None, dry_run=dry_run,
         threads_resolved=0 if dry_run else threads_resolved, threads_still_open=threads_still_open,
+        billing=billing,
     )
 
 
 def error_record(*, sift_version: str, repository: str, pr_number: int, trigger: TriggerKind, started_at: str,
-                 finished_at: str, mode: Mode, dry_run: bool, error: BaseException) -> RunRecord:
+                 finished_at: str, mode: Mode, dry_run: bool, error: BaseException,
+                 billing: Billing = "api") -> RunRecord:
     """The record of a run that crashed. Only the exception's type is kept; the job log has the rest."""
     return build_record(
         sift_version=sift_version, repository=repository, pr_number=pr_number, head_sha="", trigger=trigger,
         started_at=started_at, finished_at=finished_at, mode=mode, dry_run=dry_run, usage={},
-        error=type(error).__name__)
+        error=type(error).__name__, billing=billing)
+
+
+def cost_text(record: RunRecord) -> str:
+    """The run's total cost, saying when it is notional because a subscription paid for it."""
+    usd = f"${record.total_usd:.4f}"
+    return f"{usd} ({SUBSCRIPTION_NOTE})" if record.billing == "subscription" else usd
 
 
 def _tokens(n: int) -> str:
@@ -236,5 +249,5 @@ def render_summary(record: RunRecord) -> str:
         lines += [f"| {role} | {u.model} | {u.calls} | {_tokens(u.prompt_tokens)} | {_tokens(u.completion_tokens)} "
                   f"| ${u.usd:.4f} |" for role, u in record.usage.items()]
         lines.append("")
-    lines.append(f"Total cost: ${record.total_usd:.4f}")
+    lines.append(f"Total cost: {cost_text(record)}")
     return "\n".join(lines) + "\n"

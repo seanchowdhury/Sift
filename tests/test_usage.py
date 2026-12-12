@@ -129,3 +129,24 @@ def test_thread_counts_survive_a_round_trip_and_must_be_integers():
     data["threads_resolved"] = "2"
     with pytest.raises(RecordError):
         RunRecord.from_json(json.dumps(data))
+
+
+def test_a_record_written_before_billing_existed_parses_as_api_billing():
+    data = json.loads(make_record().to_json())
+    del data["billing"]
+    assert RunRecord.from_json(json.dumps(data)).billing == "api"
+
+
+def test_billing_survives_a_round_trip_and_must_be_a_known_kind():
+    record = make_record(billing="subscription")
+    assert RunRecord.from_json(record.to_json()) == record
+    data = json.loads(record.to_json())
+    data["billing"] = "free"
+    with pytest.raises(RecordError):
+        RunRecord.from_json(json.dumps(data))
+
+
+def test_a_subscription_run_says_its_cost_is_notional_and_uncapped():
+    assert "Total cost: $0.0600 (API-equivalent, billed to your Claude Code login, not capped)" in render_summary(
+        make_record(billing="subscription"))
+    assert "API-equivalent" not in render_summary(make_record())

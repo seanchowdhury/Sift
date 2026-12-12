@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sift.github import GitHub, GitHubError
-from sift.usage import RecordError, Role, RunRecord, UnsupportedVersion
+from sift.usage import SUBSCRIPTION_NOTE, RecordError, Role, RunRecord, UnsupportedVersion
 
 ARTIFACT_PREFIX = "sift-run-"
 MAX_RECORD_BYTES = 1_000_000
@@ -108,6 +108,7 @@ class Report:
     posted_inline: int
     incomplete: int
     total_usd: float
+    subscription_usd: float
     roles: tuple[RoleRow, ...]
     approvals: dict[str, int]
     pull_requests: tuple[PullRequestRow, ...]
@@ -138,6 +139,7 @@ def aggregate(records: Sequence[RunRecord]) -> Report:
         runs=len(records), prs_reviewed=len({r.pr_number for r in reviewed}), skipped=outcomes["skipped"],
         errors=outcomes["error"], posted_inline=sum(r.posted_inline for r in records),
         incomplete=sum(1 for r in reviewed if r.incomplete), total_usd=sum(r.total_usd for r in records),
+        subscription_usd=sum(r.total_usd for r in records if r.billing == "subscription"),
         roles=tuple(row for _, row in sorted(spent.items())),
         approvals=dict(sorted(Counter(r.approval_action for r in reviewed).items())),
         pull_requests=tuple(
@@ -162,6 +164,7 @@ def render_report(report: Report, *, repository: str, days: int, unreadable: int
         f"| Findings posted inline | {report.posted_inline} |",
         f"| Incomplete reviews | {report.incomplete} |",
         f"| Total cost | ${report.total_usd:.4f} |",
+        *([f"| of which {SUBSCRIPTION_NOTE} | ${report.subscription_usd:.4f} |"] if report.subscription_usd else []),
         "",
     ]
     if report.roles:

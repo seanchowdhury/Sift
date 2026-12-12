@@ -61,7 +61,7 @@ from sift.threads import (
     plan,
 )
 from sift.triage import FINGERPRINT_MARKER, triage
-from sift.usage import NO_ACTION, RunRecord, TriggerKind, build_record
+from sift.usage import NO_ACTION, Billing, RunRecord, TriggerKind, build_record
 from sift.verify import MAX_CONCURRENCY, verify_all
 
 log = logging.getLogger("sift")
@@ -107,6 +107,7 @@ class Settings:
     bot_login: str
     github_token: str
     dry_run: bool = False
+    billing: Billing = "api"
 
 
 @dataclass(frozen=True)
@@ -392,7 +393,7 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
             files_reviewed=findings.files_reviewed if findings else 0, candidates=candidates, verified=verified,
             triage=findings.triage if findings else None, coverage=findings.coverage if findings else Coverage(),
             action=action, check=check, threads_resolved=findings.threads_resolved if findings else 0,
-            threads_still_open=len(findings.earlier_open) if findings else 0)
+            threads_still_open=len(findings.earlier_open) if findings else 0, billing=settings.billing)
         return RunResult(record, skipped, review, event, action, check, tuple(verified),
                          findings.triage if findings else None, findings.plan if findings else ThreadPlan())
 
@@ -415,14 +416,15 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
                                                         title="Skipped"))
     reviewable = {f.path for f in scope.files}
 
-    budget = Budget(cfg.budget.max_usd_per_review)
+    budget = Budget(cfg.budget.max_usd_per_review if settings.billing == "api" else None)
     client = model_factory(budget)
     finder_result = await find(pr.url, cfg, settings.github_token)
     if finder_result.prompt_tokens or finder_result.completion_tokens:
         budget.charge("finder", cfg.roles.finder, prompt_tokens=finder_result.prompt_tokens,
                       completion_tokens=finder_result.completion_tokens, calls=finder_result.completed_passes,
-                      usd=finder_cost_usd(cfg.roles.finder, finder_result.prompt_tokens,
-                                          finder_result.completion_tokens))
+                      usd=finder_result.usd if finder_result.usd is not None else
+                      finder_cost_usd(cfg.roles.finder, finder_result.prompt_tokens,
+                                      finder_result.completion_tokens))
 
     verified = await verify_all(
         finder_result.candidates, model=cfg.roles.verifier, client=client,

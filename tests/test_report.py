@@ -75,6 +75,14 @@ def test_the_rendered_report_shows_totals_roles_approvals_and_pull_requests():
     assert "| finder | fm | 6 | 3,000 | 600 | $0.3500 |" in text
     assert "| would_approve | 1 |" in text
     assert "| #7 | 2 | 3 | $0.1800 | approve |" in text
+    assert "API-equivalent" not in text
+
+
+def test_the_report_says_how_much_of_the_cost_a_subscription_paid_for():
+    records = [make_record(total_usd=0.25, billing="subscription"), make_record(total_usd=0.1)]
+    text = render_report(aggregate(records), repository=REPO, days=7)
+    assert "| Total cost | $0.3500 |" in text
+    assert "| of which API-equivalent, billed to your Claude Code login, not capped | $0.2500 |" in text
 
 
 def test_bad_records_are_named_in_the_report_and_an_empty_week_says_so():

@@ -24,9 +24,12 @@ class BudgetExceeded(RuntimeError):
 
 @dataclass
 class Budget:
-    """The spend limit and the per-role ledger of one review, so the limit and the run record read the same numbers."""
+    """The spend limit and the per-role ledger of one review, so the limit and the run record read the same numbers.
 
-    limit_usd: float
+    A limit of None records every charge and never stops a call: subscription billing has no per-call price to cap.
+    """
+
+    limit_usd: float | None
     _ledger: dict[Role, RoleUsage] = field(default_factory=dict, init=False, repr=False)
 
     @property
@@ -39,7 +42,7 @@ class Budget:
 
     @property
     def exhausted(self) -> bool:
-        return self.spent_usd >= self.limit_usd
+        return self.limit_usd is not None and self.spent_usd >= self.limit_usd
 
     def check(self) -> None:
         if self.exhausted:

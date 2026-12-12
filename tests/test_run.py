@@ -450,3 +450,13 @@ def test_a_dry_run_record_says_it_posted_nothing():
     record = record_of(gh, [issue(5, "blocker")], dry_run=True)
     assert record.dry_run and record.posted_inline == 0 and record.confirmed == 1
     assert gh.created == [] and record.usage["verifier"].calls == 1
+
+
+def test_a_subscription_run_charges_what_the_finder_reported_and_never_stops_for_the_cap(monkeypatch):
+    monkeypatch.setattr("sift.run.finder_cost_usd", lambda *args: pytest.fail("the finder reported its own cost"))
+    gh = world(config="budget:\n  max_usd_per_review: 0.5\n")
+    record = record_of(gh, [issue(5)], billing="subscription",
+                       finder=finder_returning([issue(5)], prompt_tokens=10, completion_tokens=5, completed_passes=1,
+                                               usd=0.75))
+    assert record.billing == "subscription" and record.usage["finder"].usd == 0.75
+    assert record.rejected == {} and record.confirmed == 1 and record.incomplete == ()

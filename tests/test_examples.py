@@ -161,6 +161,7 @@ def test_every_review_job_shares_its_prs_concurrency_group(path):
     assert jobs["thumbs-up-review"]["concurrency"]["group"] == "sift-${{ matrix.pr }}"
     assert jobs["thumbs-up-review"]["concurrency"]["cancel-in-progress"] is False
     assert jobs["sift"]["concurrency"]["cancel-in-progress"] is True
+    assert jobs["thumbs-up-look"]["permissions"] == {"contents": "read", "pull-requests": "read"}
     look_steps = [s for s in jobs["thumbs-up-look"]["steps"] if s.get("id") == "look"]
     assert "api-key" not in " ".join(look_steps[0].get("with", {})), "the look uses no model"
     review_with = [s for s in jobs["thumbs-up-review"]["steps"] if "with" in s][0]["with"]

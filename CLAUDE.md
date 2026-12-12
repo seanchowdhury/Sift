@@ -18,7 +18,7 @@ Skip reflect only for a one-line answer or when the user says to skip it.
 
 Read `REVIEW.md` and check your new code against each rule. Sift's own review applies those rules to every PR here, and agents keep breaking the same few, such as blocking GitHub calls inside async code, broad excepts that only log, and model or GitHub JSON used without an `isinstance` check.
 
-Then check the PR is still open with `gh pr view <n> --json state`. If it has merged, the new commits will not reach main through it, so open a new PR for them.
+Then check the PR is still open with `gh pr view <n> --json state`. If it has merged, the new commits will not reach main through it, so open a new PR for them. Push them to a fresh `claude/<topic>-<timestamp>` branch cut from main. Don't restart the merged branch under its old name, because that needs a force-push, which auto mode blocks.
 
 ## Testing a Sift change live (only when asked)
 

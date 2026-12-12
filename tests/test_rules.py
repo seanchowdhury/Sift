@@ -10,6 +10,7 @@ from sift.config import ApprovalPolicy, ConfigError, ReviewConfig, parse_config
 from sift.domain import Category, Confirmed, Coverage, Rejected, Severity
 from sift.finder import instructions
 from sift.harness import plan_tasks
+from sift.merge import merge_candidates
 from sift.render import check_output, finding_text
 from sift.run import Settings, Trigger, run
 from sift.threads import earlier_thread
@@ -201,4 +202,43 @@ def test_this_repositorys_review_md_gives_rules_and_hides_its_examples():
     assert "## Third-party actions are pinned" in guidance
     assert "Aggregates" not in guidance and "<!--" not in guidance
     names = set(rule_names(guidance).values())
-    assert len(names) == 14 and "Jobs have a timeout" in names and "Python" not in names
+    assert len(names) == 15 and "Jobs have a timeout" in names and "Python" not in names
+
+
+def test_a_bug_pass_finding_the_verifier_calls_a_rule_still_posts_and_blocks_as_a_defect():
+    patch = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 61))
+    gh = FakeGitHub(make_pr(), [make_file("app/db.py", patch)], texts={"app/db.py": source_file(), "REVIEW.md": RULES})
+
+    def steered(model, system, user):
+        return {**ANSWER, "severity": "blocker", "evidence": "do_thing_7()"}
+
+    candidate = make_candidate("app/db.py", 7, title="Drops the write", lens="logic+security")
+    sync(run)(
+        gh,
+        Trigger(7, manual=False),
+        Settings(Mode.ON, bot_login="sift[bot]", github_token="tok"),
+        backend_of(lambda budget: FakeModel(steered), finder_returning([candidate])),
+    )
+    (review,) = gh.created
+    (comment,) = review["comments"]
+    assert comment["body"].startswith("**Blocker** · Drops the write")
+    assert gh.checks[0]["conclusion"] == "failure" and review["event"] == "COMMENT"
+
+
+def test_only_the_rules_pass_raises_rule_candidates_even_when_split_by_area():
+    assert make_candidate(lens="rules").from_rules_pass and make_candidate(lens="rules@src/api").from_rules_pass
+    assert not make_candidate(lens="logic").from_rules_pass and not make_candidate(lens="logic+rules").from_rules_pass
+
+
+def test_when_a_bug_and_a_rule_report_merge_the_bug_leads():
+    bug = make_candidate("app/db.py", 7, title="Drops write", body="the write is lost here", confidence=3)
+    rule = make_candidate(
+        "app/db.py", 7, title="Drops write", body="the write is lost here", lens="rules", confidence=9
+    )
+    (merged,) = merge_candidates([rule, bug])
+    assert merged.lens == "logic"
+
+    blocker_rule = make_verified(severity=Severity.BLOCKER, category=Category.RULE, rule=RULE, lens="rules")
+    minor_bug = make_verified(severity=Severity.MINOR)
+    (finding,) = triage([blocker_rule, minor_bug], ReviewConfig(), set(), set()).inline
+    assert finding.rule is None and finding.blocks(rules_block=False)

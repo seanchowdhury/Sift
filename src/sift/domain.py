@@ -85,6 +85,12 @@ class Candidate:
     found_by: tuple[str, ...] = ()  # `harness/task` of each reviewer that reported it; set only when orchestrated
     related: tuple[Span, ...] = ()  # other places the same defect shows up
 
+    @property
+    def from_rules_pass(self) -> bool:
+        """Whether the finder's REVIEW.md rules pass raised it (lens `rules` or `rules@<area>`). Only those may
+        become rule findings, so a verifier steered by the diff cannot turn a bug into advisory rule text."""
+        return self.lens.partition("@")[0] == "rules"
+
 
 @dataclass(frozen=True)
 class Explanation:

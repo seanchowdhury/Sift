@@ -9,8 +9,9 @@ from sift.domain import Candidate, Span
 from sift.triage import same_cause
 
 
-def _strength(candidate: Candidate) -> tuple[int, int]:
-    return candidate.finder_confidence or 0, len(candidate.body)
+def _strength(candidate: Candidate) -> tuple[bool, int, int]:
+    """A bug report outranks a rules-pass report, so a group holding both is verified as the bug."""
+    return not candidate.from_rules_pass, candidate.finder_confidence or 0, len(candidate.body)
 
 
 def merge_candidates(candidates: Sequence[Candidate]) -> list[Candidate]:

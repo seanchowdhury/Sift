@@ -49,6 +49,11 @@ mappings:
     finder: openai/gpt-6.3-astra
     verifier: anthropic/claude-opus-5-5
     summarizer: anthropic/claude-haiku-5-5
+  # OpenAI's flagship as the finder, with a cheaper verifier.
+  astra-sonnet:
+    finder: openai/gpt-6.3-astra
+    verifier: anthropic/claude-sonnet-5-5
+    summarizer: anthropic/claude-haiku-5-5
   # OpenAI's flagship as the verifier, behind the usual finder.
   sonnet-astra:
     finder: anthropic/claude-sonnet-5-5

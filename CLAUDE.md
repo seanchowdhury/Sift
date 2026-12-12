@@ -28,3 +28,16 @@ The Sift workflow runs `uses: ./`, so a PR runs its own copy of Sift. A PR opene
 6. Close the PR (never merge it) and remove its worktree.
 
 Each push costs a few cents of model credit and about 2 minutes.
+
+## Running the tests
+
+The repo has no virtualenv. Make one outside the repo (the session scratchpad works) and install Sift with its dev tools:
+
+```bash
+python3 -m venv <venv>
+<venv>/bin/pip install -e ".[dev]"
+<venv>/bin/pytest -q
+<venv>/bin/ruff check .
+```
+
+Keep `".[dev]"` quoted. In zsh, an unquoted `$dir[dev]` reads as an array index.

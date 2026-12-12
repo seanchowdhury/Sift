@@ -44,6 +44,9 @@ New tests use `tests/fakes.py` and `tests/fake_github.py`. A test must not call 
 
 # CI
 
+## Coding agents run confined, and a probe proves it
+A harness that runs a coding agent CLI on PR content must keep the agent's tool commands from reading secrets: process environments, the home directory, tokens in `.git/config`, and the network. A CI workflow must plant fake secrets and show the agent's sandbox cannot read them, using the same settings Sift passes. The agent CLI's version is pinned exactly in `action.yml`, to the version that probe tests.
+
 ## Third-party actions are pinned
 Every `uses:` in `.github/workflows/` and `action.yml` names a version tag or a commit SHA. It never names a branch such as `@main` or `@master`.
 

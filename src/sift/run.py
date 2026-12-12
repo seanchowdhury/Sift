@@ -420,7 +420,7 @@ async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_fact
     client = model_factory(budget)
     finder_result = await find(pr.url, cfg, settings.github_token)
     if finder_result.prompt_tokens or finder_result.completion_tokens:
-        budget.charge("finder", cfg.roles.finder, prompt_tokens=finder_result.prompt_tokens,
+        budget.charge("finder", finder_result.model or cfg.roles.finder, prompt_tokens=finder_result.prompt_tokens,
                       completion_tokens=finder_result.completion_tokens, calls=finder_result.completed_passes,
                       usd=finder_result.usd if finder_result.usd is not None else
                       finder_cost_usd(cfg.roles.finder, finder_result.prompt_tokens,

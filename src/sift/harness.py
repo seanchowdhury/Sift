@@ -46,6 +46,7 @@ class HarnessResult:
     prompt_tokens: int
     completion_tokens: int
     usd: float | None = None  # what the harness says the pass cost; None prices the tokens with LiteLLM
+    model: str | None = None  # the model that really ran, when it is not the finder role's id
 
 
 class Harness(Protocol):
@@ -103,6 +104,7 @@ class FinderResult:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     usd: float | None = None
+    model: str | None = None
 
     @classmethod
     def of(cls, results: Sequence[HarnessResult]) -> FinderResult:
@@ -114,6 +116,7 @@ class FinderResult:
             prompt_tokens=sum(r.prompt_tokens for r in results),
             completion_tokens=sum(r.completion_tokens for r in results),
             usd=None if any(r.usd is None for r in results) else sum(r.usd or 0.0 for r in results),
+            model=next((r.model for r in results if r.model), None),
         )
 
 

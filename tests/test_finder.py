@@ -189,3 +189,115 @@ async def test_passes_that_write_a_review_count_as_completed():
 
     result = await find("u", parse_config(None), "tok", runner=runner, base_env={})
     assert result.completed_passes == 2 and result.failed_passes == 0
+
+
+RECORDED_REPLY = (Path(__file__).parent / "data" / "claude_review_reply.json").read_text()
+
+
+def agent_answering(stdout: str, code: int = 0):
+    from sift.agents import Completed
+
+    calls = []
+
+    async def runner(argv, env, cwd, stdin, timeout_s):
+        calls.append(dict(argv=argv, env=dict(env), cwd=cwd, stdin=stdin))
+        return Completed(code, stdout.replace("CHECKOUT", str(cwd)), "")
+
+    return runner, calls
+
+
+@sync
+async def test_a_coding_agent_pass_explores_the_checkout_and_its_answer_becomes_candidates(tmp_path):
+    from sift.agents import CLAUDE_CODE
+    from sift.finder import CodingAgentHarness
+
+    runner, calls = agent_answering(RECORDED_REPLY)
+    cfg = parse_config("review:\n  level: quick", guidance="Never log tokens.")
+    (task, _rules) = plan_tasks(cfg, "u")
+    harness = CodingAgentHarness(CLAUDE_CODE, "claude-sonnet-5-5", 6, tmp_path, "diff --git a/app/db.py",
+                                 {"GITHUB_TOKEN": "t", "PATH": "/bin"}, runner)
+    result = await harness.review(task)
+
+    (candidate,) = result.candidates
+    assert (candidate.span.path, candidate.span.start, candidate.span.end) == ("app/db.py", 41, 43)
+    assert candidate.title == "SQL injection" and candidate.finder_confidence == 8 and candidate.lens == task.name
+    assert result.completed and result.usd == pytest.approx(0.00106119) and result.model == "claude-sonnet-5-5"
+    assert result.prompt_tokens == 4 + 3914 + 3799 and result.completion_tokens == 480
+    (call,) = calls
+    assert call["cwd"] == tmp_path and call["env"] == {"PATH": "/bin"}
+    assert "diff --git a/app/db.py" in call["stdin"] and "Never log tokens." in call["stdin"]
+    assert "Focus only on logic errors" in call["stdin"] and "introduced by this diff" in call["stdin"]
+    schema = json.loads(call["argv"][call["argv"].index("--json-schema") + 1])
+    assert schema["properties"]["review"]["properties"]["key_issues_to_review"]["maxItems"] == 6
+
+
+@sync
+async def test_a_failed_coding_agent_pass_is_incomplete_but_still_reports_its_cost(tmp_path):
+    from sift.agents import CLAUDE_CODE
+    from sift.finder import CodingAgentHarness
+
+    runner, _ = agent_answering(json.dumps({"is_error": True, "subtype": "error_max_turns", "total_cost_usd": 0.3}))
+    (task, *_) = plan_tasks(parse_config(None), "u")
+    result = await CodingAgentHarness(CLAUDE_CODE, "m", 6, tmp_path, "d", {}, runner).review(task)
+    assert not result.completed and result.candidates == () and result.usd == 0.3
+
+
+class PrSource:
+    def __init__(self, diff):
+        from conftest import make_pr
+
+        self.pr = make_pr()
+        self.diff = diff
+
+    def pull_request(self, number):
+        return self.pr
+
+    def compare_diff(self, base, head):
+        assert (base, head) == (self.pr.base_sha, self.pr.head_sha)
+        return self.diff
+
+
+@sync
+async def test_the_agent_finder_checks_out_the_head_runs_every_task_and_sums_their_cost(tmp_path):
+    from contextlib import contextmanager
+
+    from sift.agents import CLAUDE_CODE
+    from sift.finder import agent_finder
+
+    checked_out = []
+
+    @contextmanager
+    def fake_checkout(repository, sha, token):
+        checked_out.append((repository, sha, token))
+        yield tmp_path
+
+    runner, calls = agent_answering(RECORDED_REPLY)
+    source = PrSource("the diff")
+    finder = agent_finder(source, 7, CLAUDE_CODE, base_env={}, runner=runner, check_out=fake_checkout)
+    result = await finder(source.pr.url, parse_config(None), "tok")
+
+    assert checked_out == [("acme/widgets", "e" * 40, "tok")]
+    assert len(calls) == 2 and result.completed_passes == 2 and len(result.candidates) == 2
+    assert result.usd == pytest.approx(2 * 0.00106119) and result.model == "claude-sonnet-5-5"
+
+
+@sync
+async def test_without_a_diff_or_a_checkout_every_pass_fails():
+    from contextlib import contextmanager
+
+    from sift.agents import CLAUDE_CODE
+    from sift.finder import agent_finder
+    from sift.workspace import CheckoutError
+
+    @contextmanager
+    def broken_checkout(repository, sha, token):
+        raise CheckoutError("denied")
+        yield
+
+    runner, calls = agent_answering(RECORDED_REPLY)
+    no_diff = agent_finder(PrSource(None), 7, CLAUDE_CODE, base_env={}, runner=runner, check_out=broken_checkout)
+    no_checkout = agent_finder(PrSource("d"), 7, CLAUDE_CODE, base_env={}, runner=runner, check_out=broken_checkout)
+    for finder in (no_diff, no_checkout):
+        result = await finder("u", parse_config(None), "tok")
+        assert (result.failed_passes, result.completed_passes) == (2, 0)
+    assert calls == []

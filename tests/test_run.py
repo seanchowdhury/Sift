@@ -23,13 +23,15 @@ CONFIG = "review:\n  max_inline_findings: 3\n"
 
 
 def issue(n: int, severity: str = "major", **kw):
-    return make_candidate("app/db.py", n, title=f"{severity} issue {n}",
-                          body=f"Wording{n} word{n} term{n} extra{n}", **kw)
+    return make_candidate(
+        "app/db.py", n, title=f"{severity} issue {n}", body=f"Wording{n} word{n} term{n} extra{n}", **kw
+    )
 
 
 def world(*, config: str = CONFIG, pr=None, **kw) -> FakeGitHub:
-    gh = FakeGitHub(pr or make_pr(), [make_file("app/db.py", PATCH)], texts={"app/db.py": source_file(),
-                                                                                ".sift.yml": config}, **kw)
+    gh = FakeGitHub(
+        pr or make_pr(), [make_file("app/db.py", PATCH)], texts={"app/db.py": source_file(), ".sift.yml": config}, **kw
+    )
     return gh
 
 
@@ -39,13 +41,27 @@ def settings(mode: Mode = Mode.OFF, **kw) -> Settings:
 
 def go(gh, candidates=(), *, mode=Mode.OFF, trigger=None, intent="new", model=None, finder=None, **kw) -> RunResult:
     model = model or verifier_by_title(intent)
-    return sync(run)(gh, trigger or Trigger(7, manual=False), settings(mode, **kw), model_factory=lambda budget: model,
-                     find=finder or finder_returning(candidates))
+    return sync(run)(
+        gh,
+        trigger or Trigger(7, manual=False),
+        settings(mode, **kw),
+        model_factory=lambda budget: model,
+        find=finder or finder_returning(candidates),
+    )
+
+
+def test_posts_every_major_finding_inline_past_the_cap():
+    gh = world()
+    go(gh, [issue(n * 5, "major") for n in range(1, 8)])
+
+    (review,) = gh.created
+    assert len(review["comments"]) == 7
+    assert "not posted inline" not in review["body"]
 
 
 def test_posts_one_review_with_capped_inline_comments_and_a_failing_check():
     gh = world()
-    candidates = [issue(n * 5, "major") for n in range(1, 7)] + [issue(50, "blocker")]
+    candidates = [issue(n * 5, "minor") for n in range(1, 7)] + [issue(50, "blocker")]
     result = go(gh, candidates)
 
     (review,) = gh.created
@@ -175,8 +191,11 @@ def approved_world(head: str = NEW_HEAD, **kw):
 
 def test_new_intent_push_dismisses_the_earlier_approval_and_does_not_approve_the_new_head():
     gh = approved_world()
-    gh.diffs = {(BASE, OLD_HEAD): "+small change", (BASE, NEW_HEAD): "+small change\n+a whole new endpoint",
-                (OLD_HEAD, NEW_HEAD): "+a whole new endpoint"}
+    gh.diffs = {
+        (BASE, OLD_HEAD): "+small change",
+        (BASE, NEW_HEAD): "+small change\n+a whole new endpoint",
+        (OLD_HEAD, NEW_HEAD): "+a whole new endpoint",
+    }
     result = go(gh, [], mode=Mode.ON, intent="new")
 
     assert [rid for rid, _ in gh.dismissed] == [gh.prior_id]
@@ -266,11 +285,14 @@ def test_dry_run_computes_everything_and_writes_nothing():
     assert result.review and len(result.review.comments) == 1 and result.check.conclusion == "failure"
 
 
-@pytest.mark.parametrize("pr, trigger, expect_check", [
-    (make_pr(head_repo="mallory/widgets"), Trigger(7, manual=False), False),
-    (make_pr(head_repo="mallory/widgets"), Trigger(7, manual=True), False),
-    (make_pr(draft=True), Trigger(7, manual=False), True),
-])
+@pytest.mark.parametrize(
+    "pr, trigger, expect_check",
+    [
+        (make_pr(head_repo="mallory/widgets"), Trigger(7, manual=False), False),
+        (make_pr(head_repo="mallory/widgets"), Trigger(7, manual=True), False),
+        (make_pr(draft=True), Trigger(7, manual=False), True),
+    ],
+)
 def test_skipped_prs_post_no_review_and_no_finder_run(pr, trigger, expect_check):
     gh = world(pr=pr)
 
@@ -320,8 +342,13 @@ def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approva
             self.budget.check()
             raise AssertionError("the budget should have stopped this call")
 
-    result = sync(run)(gh, Trigger(7, manual=False), settings(Mode.ON), model_factory=NeverCalled,
-                       find=finder_returning([issue(5)], prompt_tokens=10, completion_tokens=5))
+    result = sync(run)(
+        gh,
+        Trigger(7, manual=False),
+        settings(Mode.ON),
+        model_factory=NeverCalled,
+        find=finder_returning([issue(5)], prompt_tokens=10, completion_tokens=5),
+    )
     assert gh.created[0]["event"] == "COMMENT"
     assert "the review budget ran out" in gh.created[0]["body"]
     assert result.check.conclusion == "neutral"
@@ -353,6 +380,7 @@ def ticking_clock():
 
 def billed(refute: tuple[str, ...] = (), intent: str = "new"):
     """A model factory whose verifier bills 100 + 10 tokens and $0.01 a call, and refutes titles with `refute`."""
+
     def factory(budget):
         confirming = verifier_by_title(intent)
 
@@ -362,21 +390,30 @@ def billed(refute: tuple[str, ...] = (), intent: str = "new"):
             return confirming.answer(model, system, user)
 
         return FakeModel(answer, budget=budget, tokens=(100, 10), usd=0.01)
+
     return factory
 
 
 def record_of(gh, candidates=(), *, mode=Mode.OFF, trigger=None, factory=None, finder=None, **kw):
-    return sync(run)(gh, trigger or Trigger(7, manual=False), settings(mode, **kw),
-                     model_factory=factory or billed(), find=finder or finder_returning(candidates),
-                     now=ticking_clock()).record
+    return sync(run)(
+        gh,
+        trigger or Trigger(7, manual=False),
+        settings(mode, **kw),
+        model_factory=factory or billed(),
+        find=finder or finder_returning(candidates),
+        now=ticking_clock(),
+    ).record
 
 
 def test_the_record_of_a_reviewed_run_counts_findings_per_role_tokens_and_cost(monkeypatch):
     monkeypatch.setattr("sift.run.finder_cost_usd", lambda *args: 0.05)
     gh = world()
     found = [issue(5, "blocker"), issue(10, "major"), issue(15, "major"), issue(20, "major")]
-    record = record_of(gh, factory=billed(refute=("issue 20",)),
-                       finder=finder_returning(found, prompt_tokens=1000, completion_tokens=200, completed_passes=2))
+    record = record_of(
+        gh,
+        factory=billed(refute=("issue 20",)),
+        finder=finder_returning(found, prompt_tokens=1000, completion_tokens=200, completed_passes=2),
+    )
 
     assert (record.outcome, record.skip_reason, record.trigger) == ("reviewed", None, "pull_request")
     assert (record.repository, record.pr_number, record.head_sha) == ("acme/widgets", 7, HEAD)

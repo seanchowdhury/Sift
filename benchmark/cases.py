@@ -30,8 +30,9 @@ import httpx
 from benchmark.model import Case, Issue
 
 PR_URL = re.compile(r"github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pull/(?P<number>\d+)")
-SOURCE_URL = ("https://huggingface.co/datasets/Qodo/PR-Review-Bench/resolve/main/"
-              "git_code_review_bench_100_w_open_prs.jsonl")
+SOURCE_URL = (
+    "https://huggingface.co/datasets/Qodo/PR-Review-Bench/resolve/main/git_code_review_bench_100_w_open_prs.jsonl"
+)
 
 
 def to_case(row: Mapping[str, Any]) -> Case:
@@ -41,29 +42,38 @@ def to_case(row: Mapping[str, Any]) -> Case:
         raise ValueError(f"not a PR URL: {url}")
     case_id = f"{m['repo']}#{m['number']}"
     issues = tuple(
-        Issue(id=f"{case_id}/{n}", title=i["title"], description=i["description"], path=i.get("file_path"),
-              start=i.get("start_line"), end=i.get("end_line"))
+        Issue(
+            id=f"{case_id}/{n}",
+            title=i["title"],
+            description=i["description"],
+            path=i.get("file_path"),
+            start=i.get("start_line"),
+            end=i.get("end_line"),
+        )
         for n, i in enumerate((i for i in row["issues"] if not i.get("rule_name")), start=1)
     )
     return Case(case_id, url, issues)
 
 
-def select(cases: Iterable[Case], lines_changed: Callable[[Case], int], *, total: int,
-           max_lines: int) -> list[Case]:
+def select(cases: Iterable[Case], lines_changed: Callable[[Case], int], *, total: int, max_lines: int) -> list[Case]:
     by_repo: dict[str, list[tuple[int, Case]]] = defaultdict(list)
     for case in cases:
         size = lines_changed(case)
         if case.issues and size <= max_lines:
             by_repo[case.id.split("#")[0]].append((size, case))
     queues = [[c for _, c in sorted(by_repo[repo], key=lambda sc: (sc[0], sc[1].id))] for repo in sorted(by_repo)]
-    rounds = (case for rank in range(max(map(len, queues), default=0)) for q in queues if rank < len(q)
-              for case in [q[rank]])
+    rounds = (
+        case for rank in range(max(map(len, queues), default=0)) for q in queues if rank < len(q) for case in [q[rank]]
+    )
     return list(itertools.islice(rounds, total))
 
 
 def github_lines_changed(token: str) -> Callable[[Case], int]:
-    client = httpx.Client(base_url="https://api.github.com", timeout=30.0,
-                          headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    client = httpx.Client(
+        base_url="https://api.github.com",
+        timeout=30.0,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+    )
 
     def lines(case: Case) -> int:
         m = PR_URL.search(case.pr_url)
@@ -91,8 +101,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     rows = [json.loads(line) for line in args.source.read_text(encoding="utf-8").splitlines() if line]
-    chosen = select(map(to_case, rows), github_lines_changed(os.environ["GITHUB_TOKEN"]),
-                    total=args.total, max_lines=args.max_lines)
+    chosen = select(
+        map(to_case, rows), github_lines_changed(os.environ["GITHUB_TOKEN"]), total=args.total, max_lines=args.max_lines
+    )
     write_cases(chosen, args.output)
     print(f"wrote {len(chosen)} cases with {sum(len(c.issues) for c in chosen)} known issues to {args.output}")
     return 0

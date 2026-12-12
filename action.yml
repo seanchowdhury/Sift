@@ -58,7 +58,7 @@ runs:
           echo "login=github-actions[bot]" >> "$GITHUB_OUTPUT"
         fi
 
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@v7
       with:
         python-version: ${{ inputs.python-version }}
 

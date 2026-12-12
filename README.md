@@ -8,7 +8,7 @@ Most AI reviewers post too much. Sift posts less, and posts only what survived a
 - A second model checks each candidate against the real code. The model must quote a line as proof, and Sift checks that the line exists.
 - It merges duplicates, skips findings it already posted, and honors a 👎 from a maintainer as a dismissal.
 - On each push it rechecks its own earlier inline comments. A comment whose issue is fixed gets a short reply saying why, and its thread is resolved. Unfixed ones stay open, and approval waits for them. Each new review lists every finding still open, linked to its thread, and Sift collapses its older reviews, so the newest review is the only one to read.
-- It caps inline comments (5 by default). The rest go into a collapsed list.
+- Every major or blocker finding posts inline. Minor and nit findings fill the inline slots left under a cap (5 by default), and the rest go into a collapsed list.
 - It posts one review per run and a `sift` check run.
 - It can approve a PR. That is off until an admin turns it on.
 
@@ -83,7 +83,7 @@ Every key is optional. Unknown keys are errors.
 | `roles.verifier` | `gemini/gemini-3.8-flash` | Model that checks each candidate. |
 | `roles.summarizer` | `gemini/gemini-3.8-flash` | Model that classifies a new push for approval reuse. |
 | `review.level` | `standard` | `quick` is one finder pass, `standard` two, `deep` one per lens. |
-| `review.max_inline_findings` | `5` | Cap on inline comments. |
+| `review.max_inline_findings` | `5` | Cap on inline comments. Major and blocker findings always post inline and use up slots first. Minor and nit findings get what is left. |
 | `review.min_severity` | `minor` | Lower findings never go inline. |
 | `review.lenses` | all four | `logic`, `security`, `concurrency`, `api_contract`. |
 | `review.enable` | `[]` | Turn on `style`, `naming`, `docs`, `tests` or `speculative`. |

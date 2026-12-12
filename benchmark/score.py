@@ -74,10 +74,12 @@ def _where(i: Issue) -> str:
 
 def _judge_prompt(case: Case, f: Finding) -> str:
     known = "\n".join(
-        f"- id: {i.id}\n  title: {i.title}\n  where: {_where(i)}\n  description: {i.description}"
-        for i in case.issues)
-    return (f"Known defects:\n{known}\n\nFinding:\n  where: {f.path}:{f.start}-{f.end}\n  title: {f.title}\n"
-            f"  body: {f.body}\n\nWhich known defect, if any, does the finding describe?")
+        f"- id: {i.id}\n  title: {i.title}\n  where: {_where(i)}\n  description: {i.description}" for i in case.issues
+    )
+    return (
+        f"Known defects:\n{known}\n\nFinding:\n  where: {f.path}:{f.start}-{f.end}\n  title: {f.title}\n"
+        f"  body: {f.body}\n\nWhich known defect, if any, does the finding describe?"
+    )
 
 
 JUDGE_ATTEMPTS = 3
@@ -93,8 +95,9 @@ async def _ask_judge(client: ModelClient, judge_model: str, prompt: str) -> dict
     return await client.complete_json("verifier", judge_model, JUDGE_SYSTEM, prompt)
 
 
-async def judge_finding(client: ModelClient, judge_model: str, cache: JudgmentCache, case: Case,
-                        f: Finding) -> str | None:
+async def judge_finding(
+    client: ModelClient, judge_model: str, cache: JudgmentCache, case: Case, f: Finding
+) -> str | None:
     """The id of the known issue `f` describes, or None. Calls the judge only when a known issue shares the path."""
     if all(i.path is not None and i.path != f.path for i in case.issues):
         return None
@@ -106,8 +109,15 @@ async def judge_finding(client: ModelClient, judge_model: str, cache: JudgmentCa
     return cache.entries[key]
 
 
-async def judge_outcomes(client: ModelClient, judge_model: str, cache: JudgmentCache, cases: Mapping[str, Case],
-                         outcomes: Iterable[Outcome], *, concurrency: int = 8) -> list[Judged]:
+async def judge_outcomes(
+    client: ModelClient,
+    judge_model: str,
+    cache: JudgmentCache,
+    cases: Mapping[str, Case],
+    outcomes: Iterable[Outcome],
+    *,
+    concurrency: int = 8,
+) -> list[Judged]:
     gate = asyncio.Semaphore(concurrency)
 
     async def one(case: Case, f: Finding) -> str | None:
@@ -119,7 +129,7 @@ async def judge_outcomes(client: ModelClient, judge_model: str, cache: JudgmentC
         posted = [Finding(p.where.path, p.where.start, p.where.end, p.title, p.body) for p in o.posted]
         cands = [Finding(c.where.path, c.where.start, c.where.end, c.title, c.body) for c in o.candidates]
         ids = await asyncio.gather(*(one(case, f) for f in [*posted, *cands]))
-        return Judged(o, tuple(ids[:len(posted)]), tuple(ids[len(posted):]))
+        return Judged(o, tuple(ids[: len(posted)]), tuple(ids[len(posted) :]))
 
     return list(await asyncio.gather(*(judged(o) for o in outcomes)))
 
@@ -141,10 +151,10 @@ class MappingScore:
     usd_per_pr: float
     usd_by_role: Mapping[str, float]
     candidates_per_pr: float
-    candidate_hit_rate: float          # finder candidates that describe a known issue
-    kept_matched: float                # of those, the share the verifier confirmed
-    rejected_unmatched: float          # of the other candidates, the share the verifier did not confirm
-    no_answer: float                   # candidates the verifier gave no usable answer on
+    candidate_hit_rate: float  # finder candidates that describe a known issue
+    kept_matched: float  # of those, the share the verifier confirmed
+    rejected_unmatched: float  # of the other candidates, the share the verifier did not confirm
+    no_answer: float  # candidates the verifier gave no usable answer on
     median_seconds: float
     p90_seconds: float
     errors: int
@@ -166,13 +176,13 @@ def score_mapping(mapping: str, judged: Sequence[Judged], cases: Mapping[str, Ca
     known = sum(len(cases[j.outcome.case].issues) for j in judged)
     found = sum(len({i for i in j.posted if i}) for j in judged)
     found_inline = sum(
-        len({i for i, p in zip(j.posted, j.outcome.posted, strict=True) if i and p.inline}) for j in judged)
+        len({i for i, p in zip(j.posted, j.outcome.posted, strict=True) if i and p.inline}) for j in judged
+    )
     found_candidates = sum(len({i for i in j.candidates if i}) for j in judged)
     posted = sum(len(j.posted) for j in judged)
     matched = sum(1 for j in judged for i in j.posted if i)
     inline_posted = sum(1 for j in judged for p in j.outcome.posted if p.inline)
-    matched_inline = sum(
-        1 for j in judged for i, p in zip(j.posted, j.outcome.posted, strict=True) if i and p.inline)
+    matched_inline = sum(1 for j in judged for i, p in zip(j.posted, j.outcome.posted, strict=True) if i and p.inline)
     by_role: dict[str, float] = defaultdict(float)
     for j in judged:
         for role, c in j.outcome.cost.items():
@@ -180,25 +190,34 @@ def score_mapping(mapping: str, judged: Sequence[Judged], cases: Mapping[str, Ca
     usd = sum(by_role.values())
     seconds = [j.outcome.seconds for j in judged]
     prs = len(judged)
-    verdicts = [(i is not None, c.verdict) for j in judged for i, c in zip(j.candidates, j.outcome.candidates,
-                                                                          strict=True)]
+    verdicts = [
+        (i is not None, c.verdict) for j in judged for i, c in zip(j.candidates, j.outcome.candidates, strict=True)
+    ]
     answered = [(hit, v) for hit, v in verdicts if v in ("confirmed", "refuted", "unsure")]
     hits = [v for hit, v in answered if hit]
     misses = [v for hit, v in answered if not hit]
     return MappingScore(
-        mapping=mapping, prs=prs, known=known,
-        recall=_ratio(found, known), inline_recall=_ratio(found_inline, known),
+        mapping=mapping,
+        prs=prs,
+        known=known,
+        recall=_ratio(found, known),
+        inline_recall=_ratio(found_inline, known),
         candidate_recall=_ratio(found_candidates, known),
-        posted=posted, matched_posted=matched, precision=matched / posted if posted else None,
+        posted=posted,
+        matched_posted=matched,
+        precision=matched / posted if posted else None,
         unmatched_per_pr=_ratio(posted - matched, prs),
         unmatched_inline_per_pr=_ratio(inline_posted - matched_inline, prs),
-        usd=usd, usd_per_pr=_ratio(usd, prs), usd_by_role=dict(by_role),
+        usd=usd,
+        usd_per_pr=_ratio(usd, prs),
+        usd_by_role=dict(by_role),
         candidates_per_pr=_ratio(len(verdicts), prs),
         candidate_hit_rate=_ratio(sum(hit for hit, _ in verdicts), len(verdicts)),
         kept_matched=_ratio(hits.count("confirmed"), len(hits)),
         rejected_unmatched=_ratio(len(misses) - misses.count("confirmed"), len(misses)),
         no_answer=_ratio(sum(v == "error" for _, v in verdicts), len(verdicts)),
-        median_seconds=statistics.median(seconds) if seconds else 0.0, p90_seconds=_p90(seconds) if seconds else 0.0,
+        median_seconds=statistics.median(seconds) if seconds else 0.0,
+        p90_seconds=_p90(seconds) if seconds else 0.0,
         errors=sum(1 for j in judged if j.outcome.error),
         skipped=sum(1 for j in judged if j.outcome.skipped),
         incomplete=sum(1 for j in judged if j.outcome.incomplete),
@@ -217,8 +236,10 @@ def _pct(x: float) -> str:
 
 
 def _summary_table(scores: Sequence[MappingScore]) -> list[str]:
-    head = ("| Mapping | PRs | Recall | Inline recall | Candidate recall | Posted | Precision | Unmatched/PR (inline) "
-            "| USD total | USD/PR | Median s | p90 s | Err | Skip | Incomplete |")
+    head = (
+        "| Mapping | PRs | Recall | Inline recall | Candidate recall | Posted | Precision | Unmatched/PR (inline) "
+        "| USD total | USD/PR | Median s | p90 s | Err | Skip | Incomplete |"
+    )
     rows = [head, "|" + "---|" * 15]
     for s in scores:
         precision = _pct(s.precision) if s.precision is not None else "n/a"
@@ -226,19 +247,24 @@ def _summary_table(scores: Sequence[MappingScore]) -> list[str]:
             f"| {s.mapping} | {s.prs} | {_pct(s.recall)} | {_pct(s.inline_recall)} | {_pct(s.candidate_recall)} "
             f"| {s.posted} | {precision} | {s.unmatched_per_pr:.2f} ({s.unmatched_inline_per_pr:.2f}) "
             f"| {s.usd:.2f} | {s.usd_per_pr:.3f} | {s.median_seconds:.0f} | {s.p90_seconds:.0f} "
-            f"| {s.errors} | {s.skipped} | {s.incomplete} |")
+            f"| {s.errors} | {s.skipped} | {s.incomplete} |"
+        )
     return rows
 
 
 def _stage_table(scores: Sequence[MappingScore]) -> list[str]:
-    rows = ["| Mapping | Candidates/PR | Candidate hit rate | Finder USD/PR | Verifier kept (matched) "
-            "| Verifier rejected (unmatched) | Verifier no answer | Verifier USD/PR |", "|" + "---|" * 8]
+    rows = [
+        "| Mapping | Candidates/PR | Candidate hit rate | Finder USD/PR | Verifier kept (matched) "
+        "| Verifier rejected (unmatched) | Verifier no answer | Verifier USD/PR |",
+        "|" + "---|" * 8,
+    ]
     for s in scores:
         rows.append(
             f"| {s.mapping} | {s.candidates_per_pr:.1f} | {_pct(s.candidate_hit_rate)} "
             f"| {_ratio(s.usd_by_role.get('finder', 0.0), s.prs):.3f} | {_pct(s.kept_matched)} "
             f"| {_pct(s.rejected_unmatched)} | {s.no_answer:.1%} "
-            f"| {_ratio(s.usd_by_role.get('verifier', 0.0), s.prs):.3f} |")
+            f"| {_ratio(s.usd_by_role.get('verifier', 0.0), s.prs):.3f} |"
+        )
     return rows
 
 
@@ -267,7 +293,8 @@ def _case_detail(case: Case, judged: Sequence[Judged]) -> list[str]:
         lines.append(
             f"| {j.outcome.mapping} | {_names(i for i in ids if i in found)} "
             f"| {_names(i for i in ids if i not in found)} "
-            f"| {_names(i for i in ids if i in seen and i not in found)} | {unmatched} |")
+            f"| {_names(i for i in ids if i in seen and i not in found)} | {unmatched} |"
+        )
     return lines + [""]
 
 
@@ -277,18 +304,30 @@ def _names(ids: Iterable[str]) -> str:
 
 def render_report(judged: Sequence[Judged], cases: Mapping[str, Case]) -> str:
     scores = score_all(judged, cases)
-    out = ["# Sift benchmark", "", "## Summary", "", *_summary_table(scores), "",
-           "Recall counts a known issue as found when a posted finding (inline or in the summary) describes it. "
-           "Candidate recall counts issues any finder candidate described, before the verifier. "
-           "Reviews that failed or were skipped count as finding nothing. "
-           "\"Unmatched\" means a posted finding the judge could not tie to a known issue. It is not proof of a "
-           "false positive, because the known issues may be incomplete. "
-           "Precision is matched posted findings over posted findings, "
-           "so two findings on one issue both count as matched.",
-           "", "## By stage", "", *_stage_table(scores), "",
-           "The finder columns describe what the finder proposed, before any verification. The verifier columns "
-           "split its verdicts by whether the judge tied the candidate to a known issue; `unsure` counts as "
-           "rejected, because Sift does not post it.", ""]
+    out = [
+        "# Sift benchmark",
+        "",
+        "## Summary",
+        "",
+        *_summary_table(scores),
+        "",
+        "Recall counts a known issue as found when a posted finding (inline or in the summary) describes it. "
+        "Candidate recall counts issues any finder candidate described, before the verifier. "
+        "Reviews that failed or were skipped count as finding nothing. "
+        '"Unmatched" means a posted finding the judge could not tie to a known issue. It is not proof of a '
+        "false positive, because the known issues may be incomplete. "
+        "Precision is matched posted findings over posted findings, "
+        "so two findings on one issue both count as matched.",
+        "",
+        "## By stage",
+        "",
+        *_stage_table(scores),
+        "",
+        "The finder columns describe what the finder proposed, before any verification. The verifier columns "
+        "split its verdicts by whether the judge tied the candidate to a known issue; `unsure` counts as "
+        "rejected, because Sift does not post it.",
+        "",
+    ]
     unhappy = _unhappy(judged)
     if unhappy:
         out += ["## Errors, skips and incomplete reviews", "", *unhappy, ""]
@@ -317,22 +356,26 @@ def main(argv: Sequence[str] | None = None, *, make_client: Callable[[Budget], M
     parser.add_argument("--judge-model", default=DEFAULT_JUDGE)
     parser.add_argument("--judge-budget", type=float, default=5.0, help="USD limit for judge calls")
     parser.add_argument("--cache", type=Path, default=None)
-    parser.add_argument("--limit", type=int, help="score only the first N cases, so mappings run on fewer PRs compare "
-                        "on the same ones")
+    parser.add_argument(
+        "--limit", type=int, help="score only the first N cases, so mappings run on fewer PRs compare on the same ones"
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
 
     if make_client is None:
         from sift.llm import LiteLLMClient
+
         make_client = LiteLLMClient
     cases = load_cases(args.cases)
     outcomes = load_outcomes(args.results)
     if args.limit:
-        cases = dict(list(cases.items())[:args.limit])
+        cases = dict(list(cases.items())[: args.limit])
     outside = [o for o in outcomes if o.case not in cases]
     if outside:
-        print(f"ignoring {len(outside)} outcome(s) for cases outside {args.cases}"
-              + (f" (first {args.limit})" if args.limit else ""))
+        print(
+            f"ignoring {len(outside)} outcome(s) for cases outside {args.cases}"
+            + (f" (first {args.limit})" if args.limit else "")
+        )
         outcomes = [o for o in outcomes if o.case in cases]
 
     budget = Budget(args.judge_budget)

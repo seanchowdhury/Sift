@@ -34,11 +34,21 @@ from sift.domain import Coverage, Severity
 BOT = "sift-app[bot]"
 
 
-@pytest.mark.parametrize("value, mode", [
-    ("on", Mode.ON), ("ON", Mode.ON), (" observe ", Mode.OBSERVE), ("off", Mode.OFF),
-    ("true", Mode.OFF), ("yes", Mode.OFF), ("1", Mode.OFF), ("", Mode.OFF), (None, Mode.OFF),
-    ("onn", Mode.OFF),
-])
+@pytest.mark.parametrize(
+    "value, mode",
+    [
+        ("on", Mode.ON),
+        ("ON", Mode.ON),
+        (" observe ", Mode.OBSERVE),
+        ("off", Mode.OFF),
+        ("true", Mode.OFF),
+        ("yes", Mode.OFF),
+        ("1", Mode.OFF),
+        ("", Mode.OFF),
+        (None, Mode.OFF),
+        ("onn", Mode.OFF),
+    ],
+)
 def test_only_observe_and_on_enable_anything(value, mode):
     assert Mode.parse(value) is mode
 
@@ -54,16 +64,19 @@ class TestReuseRuleGrammar:
         assert not rule(self.facts(Intent.NEW))
         assert not rule(self.facts(Intent.IDENTICAL, passed=False))
 
-    @pytest.mark.parametrize("text, intent, expected", [
-        ("diff = identical", Intent.IDENTICAL, True),
-        ("diff == identical", Intent.SAME_INTENT, False),
-        ("diff < small_extension", Intent.SAME_INTENT, True),
-        ("diff < small_extension", Intent.SMALL_EXTENSION, False),
-        ("diff >= small_extension", Intent.NEW, True),
-        ("diff > same_intent", Intent.SAME_INTENT, False),
-        ("diff != new", Intent.NEW, False),
-        ("DIFF <= Small_Extension", Intent.SMALL_EXTENSION, True),
-    ])
+    @pytest.mark.parametrize(
+        "text, intent, expected",
+        [
+            ("diff = identical", Intent.IDENTICAL, True),
+            ("diff == identical", Intent.SAME_INTENT, False),
+            ("diff < small_extension", Intent.SAME_INTENT, True),
+            ("diff < small_extension", Intent.SMALL_EXTENSION, False),
+            ("diff >= small_extension", Intent.NEW, True),
+            ("diff > same_intent", Intent.SAME_INTENT, False),
+            ("diff != new", Intent.NEW, False),
+            ("DIFF <= Small_Extension", Intent.SMALL_EXTENSION, True),
+        ],
+    )
     def test_comparisons(self, text, intent, expected):
         assert parse_reuse_rule(text)(self.facts(intent)) is expected
 
@@ -81,19 +94,39 @@ class TestReuseRuleGrammar:
         assert not grouped(self.facts(Intent.IDENTICAL, passed=False))
         assert grouped(self.facts(Intent.NEW, passed=True))
 
-    @pytest.mark.parametrize("text", [
-        "", "   ", "diff", "diff <=", "diff <= banana", "review = maybe", "review <= pass", "size <= 3",
-        "diff <= same_intent AND", "(diff <= same_intent", "diff <= same_intent)", "diff <= same_intent review = pass",
-        "diff <= same_intent; DROP", "AND diff = new",
-    ])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            "   ",
+            "diff",
+            "diff <=",
+            "diff <= banana",
+            "review = maybe",
+            "review <= pass",
+            "size <= 3",
+            "diff <= same_intent AND",
+            "(diff <= same_intent",
+            "diff <= same_intent)",
+            "diff <= same_intent review = pass",
+            "diff <= same_intent; DROP",
+            "AND diff = new",
+        ],
+    )
     def test_bad_rules_are_rejected(self, text):
         with pytest.raises(ValueError):
             parse_reuse_rule(text)
 
 
 def policy_inputs(**policy_args):
-    return dict(pr=make_pr(), files=["src/app.py"], triage=make_triage(), policy=ApprovalPolicy(**policy_args),
-                bot_login=BOT, coverage=Coverage())
+    return dict(
+        pr=make_pr(),
+        files=["src/app.py"],
+        triage=make_triage(),
+        policy=ApprovalPolicy(**policy_args),
+        bot_login=BOT,
+        coverage=Coverage(),
+    )
 
 
 def evaluate(**overrides):
@@ -126,11 +159,14 @@ class TestPolicy:
 
         again = make_triage(carried=[make_finding(Severity.BLOCKER, fingerprint="aaaaaaaaaaaa")])
         assert evaluate(policy=policy, triage=again, still_open=open_ones).reasons == (
-            "1 finding(s) at major or above (1 still open from an earlier review)",)
+            "1 finding(s) at major or above (1 still open from an earlier review)",
+        )
 
     def test_new_and_earlier_findings_are_added_together(self):
-        result = evaluate(triage=make_triage(inline=[make_finding(Severity.MAJOR, fingerprint="n" * 12)]),
-                          still_open={"aaaaaaaaaaaa": Severity.MAJOR})
+        result = evaluate(
+            triage=make_triage(inline=[make_finding(Severity.MAJOR, fingerprint="n" * 12)]),
+            still_open={"aaaaaaaaaaaa": Severity.MAJOR},
+        )
         assert result.reasons == ("2 finding(s) at minor or above (1 still open from an earlier review)",)
 
     def test_unreadable_threads_make_the_review_incomplete(self):
@@ -152,8 +188,10 @@ class TestPolicy:
         result = evaluate(policy=policy, files=["src/a.py", "scripts/x.sh"])
         assert not result.passed and "scripts/x.sh" in result.reasons[0]
 
-    @pytest.mark.parametrize("path", [".github/workflows/ci.yml", ".sift.yml", "REVIEW.md", "docs/CODEOWNERS",
-                                      ".pr_agent.toml", "infra/main.tf"])
+    @pytest.mark.parametrize(
+        "path",
+        [".github/workflows/ci.yml", ".sift.yml", "REVIEW.md", "docs/CODEOWNERS", ".pr_agent.toml", "infra/main.tf"],
+    )
     def test_protected_paths_fail_builtin_and_repo_defined(self, path):
         assert not evaluate(files=["src/a.py", path], policy={"protected_paths": ("infra/**",)}).passed
 
@@ -170,18 +208,26 @@ class TestPolicy:
     def test_sifts_own_pull_requests_are_never_approved(self):
         assert not evaluate(pr=make_pr(author=BOT.upper())).passed
 
-    @pytest.mark.parametrize("coverage", [
-        Coverage(failed_passes=1), Coverage(unreviewed_files=("big.py",)), Coverage(budget_exhausted=True),
-        Coverage(verifier_errors=1),
-    ])
+    @pytest.mark.parametrize(
+        "coverage",
+        [
+            Coverage(failed_passes=1),
+            Coverage(unreviewed_files=("big.py",)),
+            Coverage(budget_exhausted=True),
+            Coverage(verifier_errors=1),
+        ],
+    )
     def test_incomplete_review_fails(self, coverage):
         result = evaluate(coverage=coverage)
         assert not result.passed and result.reasons[0].startswith("review incomplete")
 
     def test_every_failing_condition_is_reported_not_just_the_first(self):
-        result = evaluate(pr=make_pr(author=BOT, additions=500), files=[".sift.yml"],
-                          triage=make_triage(inline=[make_finding(Severity.BLOCKER)]),
-                          coverage=Coverage(failed_passes=1))
+        result = evaluate(
+            pr=make_pr(author=BOT, additions=500),
+            files=[".sift.yml"],
+            triage=make_triage(inline=[make_finding(Severity.BLOCKER)]),
+            coverage=Coverage(failed_passes=1),
+        )
         assert len(result.reasons) == 5
 
 
@@ -196,8 +242,9 @@ GONE = ReuseOutcome(False, Intent.NEW, False)
 
 class TestDecide:
     def test_off_does_nothing_whatever_else_is_true(self):
-        for policy, prior, reuse in itertools.product([PASS, FAIL], [None, APPROVED, STALE, WITHDRAWN],
-                                                      [None, ALLOWED, DENIED, GONE]):
+        for policy, prior, reuse in itertools.product(
+            [PASS, FAIL], [None, APPROVED, STALE, WITHDRAWN], [None, ALLOWED, DENIED, GONE]
+        ):
             assert decide(Mode.OFF, policy, prior, reuse) == Nothing()
 
     def test_observe_only_reports_and_ignores_earlier_approvals(self):
@@ -252,8 +299,11 @@ class TestFindPrior:
         assert find_prior([review(1, "APPROVED", "lgtm", login="human"), review(2, "COMMENTED", "x")], BOT) is None
 
     def test_finds_the_latest_approval_by_marker(self):
-        reviews = [review(1, "APPROVED", approval_marker("a" * 40)), review(2, "COMMENTED", "no marker"),
-                   review(5, "APPROVED", approval_marker("b" * 40))]
+        reviews = [
+            review(1, "APPROVED", approval_marker("a" * 40)),
+            review(2, "COMMENTED", "no marker"),
+            review(5, "APPROVED", approval_marker("b" * 40)),
+        ]
         assert find_prior(reviews, BOT) == PriorApproval(5, "b" * 40, "approved")
 
     def test_github_dismissal_makes_it_stale_not_withdrawn(self):
@@ -269,8 +319,10 @@ class TestFindPrior:
         assert find_prior([forged, review(2, "APPROVED", approval_marker("a" * 40))], BOT).commit == "a" * 40
 
     def test_a_forged_withdrawn_marker_from_another_user_does_not_count(self):
-        reviews = [review(3, "APPROVED", approval_marker("a" * 40)),
-                   review(4, "COMMENTED", withdrawn_marker(3), login="mallory")]
+        reviews = [
+            review(3, "APPROVED", approval_marker("a" * 40)),
+            review(4, "COMMENTED", withdrawn_marker(3), login="mallory"),
+        ]
         assert find_prior(reviews, BOT).state == "approved"
 
     def test_comment_state_reviews_never_count_as_approvals(self):
@@ -283,16 +335,19 @@ class TestIntent:
         b = a.replace("111..222", "333..444")
         assert normalize_diff(a) == normalize_diff(b)
 
-    @pytest.mark.parametrize("answer, intent", [
-        ({"intent": "same_intent"}, Intent.SAME_INTENT),
-        ({"intent": "SMALL_EXTENSION", "reason": "x"}, Intent.SMALL_EXTENSION),
-        ({"intent": "new"}, Intent.NEW),
-        ({"intent": "identical"}, Intent.NEW),
-        ({"intent": "banana"}, Intent.NEW),
-        ({"intent": 3}, Intent.NEW),
-        ({}, Intent.NEW),
-        (None, Intent.NEW),
-    ])
+    @pytest.mark.parametrize(
+        "answer, intent",
+        [
+            ({"intent": "same_intent"}, Intent.SAME_INTENT),
+            ({"intent": "SMALL_EXTENSION", "reason": "x"}, Intent.SMALL_EXTENSION),
+            ({"intent": "new"}, Intent.NEW),
+            ({"intent": "identical"}, Intent.NEW),
+            ({"intent": "banana"}, Intent.NEW),
+            ({"intent": 3}, Intent.NEW),
+            ({}, Intent.NEW),
+            (None, Intent.NEW),
+        ],
+    )
     def test_parse_intent_treats_anything_unreadable_as_new(self, answer, intent):
         assert parse_intent(answer) is intent
 
@@ -300,34 +355,52 @@ class TestIntent:
     async def test_identical_diffs_need_no_model_call_and_no_delta(self):
         model = fixed({"intent": "new"})
         fetched = []
-        intent = await classify_intent(model, "m", earlier_pr_diff="index 1..2\n+a", head_pr_diff="index 3..4\n+a",
-                                       fetch_delta=lambda: fetched.append(1))
+        intent = await classify_intent(
+            model,
+            "m",
+            earlier_pr_diff="index 1..2\n+a",
+            head_pr_diff="index 3..4\n+a",
+            fetch_delta=lambda: fetched.append(1),
+        )
         assert intent is Intent.IDENTICAL and model.calls == [] and fetched == []
 
     @sync
     async def test_changed_diffs_ask_the_model_with_diffs_only(self):
         model = fixed({"intent": "same_intent"})
-        intent = await classify_intent(model, "sum/model", earlier_pr_diff="+old line", head_pr_diff="+new line",
-                                       fetch_delta=lambda: "-old line\n+new line")
+        intent = await classify_intent(
+            model,
+            "sum/model",
+            earlier_pr_diff="+old line",
+            head_pr_diff="+new line",
+            fetch_delta=lambda: "-old line\n+new line",
+        )
         assert intent is Intent.SAME_INTENT
-        (name, system, user), = model.calls
+        ((name, system, user),) = model.calls
         assert model.roles == ["summarizer"]
         assert name == "sum/model" and "untrusted" in system
         assert "+old line" in user and "-old line\n+new line" in user
 
     @sync
-    @pytest.mark.parametrize("earlier, head, delta", [
-        (None, "+x", "+x"), ("+x", None, "+x"), ("+a", "+b", None), ("+a", "+b", "x" * 70_000),
-    ])
+    @pytest.mark.parametrize(
+        "earlier, head, delta",
+        [
+            (None, "+x", "+x"),
+            ("+x", None, "+x"),
+            ("+a", "+b", None),
+            ("+a", "+b", "x" * 70_000),
+        ],
+    )
     async def test_missing_or_oversized_diffs_are_new_without_a_model_call(self, earlier, head, delta):
         model = fixed({"intent": "same_intent"})
-        intent = await classify_intent(model, "m", earlier_pr_diff=earlier, head_pr_diff=head,
-                                       fetch_delta=lambda: delta)
+        intent = await classify_intent(
+            model, "m", earlier_pr_diff=earlier, head_pr_diff=head, fetch_delta=lambda: delta
+        )
         assert intent is Intent.NEW and model.calls == []
 
     @sync
     async def test_model_failure_or_garbage_is_new(self):
         for answer in (RuntimeError("503"), {"intent": "maybe"}, {}):
-            intent = await classify_intent(fixed(answer), "m", earlier_pr_diff="+a", head_pr_diff="+b",
-                                           fetch_delta=lambda: "+b")
+            intent = await classify_intent(
+                fixed(answer), "m", earlier_pr_diff="+a", head_pr_diff="+b", fetch_delta=lambda: "+b"
+            )
             assert intent is Intent.NEW

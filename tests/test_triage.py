@@ -20,13 +20,35 @@ def test_only_confirmed_findings_survive_and_rejections_are_counted():
     assert len(result.inline) == 1 and result.rejected == 2
 
 
-def test_inline_is_capped_and_overflow_goes_to_the_summary_best_first():
-    items = [verified(i, Severity.MAJOR if i % 2 else Severity.BLOCKER) for i in range(1, 9)]
+def test_lower_severities_are_capped_and_overflow_goes_to_the_summary_best_first():
+    items = [verified(i, Severity.MINOR, confidence=0.5 + i / 20) for i in range(1, 9)]
     result = triage(items, ReviewConfig(max_inline_findings=3), set(), set())
     assert len(result.inline) == 3 and len(result.summary) == 5
-    assert all(f.severity is Severity.BLOCKER for f in result.inline[:3])
+    assert min(f.score for f in result.inline) > max(f.score for f in result.summary)
     scores = [f.score for f in result.summary]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_every_major_and_blocker_posts_inline_even_past_the_cap():
+    items = [verified(i, Severity.MAJOR if i % 2 else Severity.BLOCKER) for i in range(1, 8)]
+    items += [verified(i, Severity.MINOR) for i in range(8, 10)]
+    result = triage(items, ReviewConfig(max_inline_findings=5), set(), set())
+    assert len(result.inline) == 7 and all(f.severity >= Severity.MAJOR for f in result.inline)
+    assert [f.severity for f in result.summary] == [Severity.MINOR, Severity.MINOR]
+
+
+def test_lower_severities_get_only_the_slots_major_findings_leave():
+    items = [verified(i, Severity.MAJOR) for i in range(1, 3)] + [verified(i, Severity.MINOR) for i in range(3, 8)]
+    result = triage(items, ReviewConfig(max_inline_findings=5), set(), set())
+    assert [f.severity for f in result.inline] == [Severity.MAJOR] * 2 + [Severity.MINOR] * 3
+    assert [f.severity for f in result.summary] == [Severity.MINOR] * 2
+
+
+def test_min_severity_still_keeps_major_findings_out_of_line():
+    items = [verified(1, Severity.BLOCKER), verified(2, Severity.MAJOR)]
+    result = triage(items, ReviewConfig(min_severity=Severity.BLOCKER), set(), set())
+    assert [f.severity for f in result.inline] == [Severity.BLOCKER]
+    assert [f.severity for f in result.summary] == [Severity.MAJOR]
 
 
 def test_findings_below_min_severity_go_to_the_summary_even_under_the_cap():
@@ -54,10 +76,18 @@ def test_duplicates_with_the_same_evidence_merge_and_record_the_other_lens():
 
 def test_similar_text_on_nearby_lines_merges_but_distant_lines_do_not():
     text = dict(title="Unchecked null dereference", body="The returned user may be null and is dereferenced")
-    near = triage([make_verified(start=10, evidence="a = 1", **text),
-                   make_verified(start=11, evidence="b = 2", **text)], REVIEW, set(), set())
-    far = triage([make_verified(start=10, evidence="a = 1", **text),
-                  make_verified(start=80, evidence="b = 2", **text)], REVIEW, set(), set())
+    near = triage(
+        [make_verified(start=10, evidence="a = 1", **text), make_verified(start=11, evidence="b = 2", **text)],
+        REVIEW,
+        set(),
+        set(),
+    )
+    far = triage(
+        [make_verified(start=10, evidence="a = 1", **text), make_verified(start=80, evidence="b = 2", **text)],
+        REVIEW,
+        set(),
+        set(),
+    )
     assert len(near.inline) == 1 and len(far.inline) == 2
 
 

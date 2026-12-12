@@ -20,7 +20,10 @@ PATCH = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 6
 def test_the_mapping_becomes_a_config_sift_accepts():
     cfg = parse_config(config_text(MAPPING, 1.5))
     assert (cfg.roles.finder, cfg.roles.verifier, cfg.roles.summarizer) == (
-        "anthropic/finder", "anthropic/verifier", "anthropic/summarizer")
+        "anthropic/finder",
+        "anthropic/verifier",
+        "anthropic/summarizer",
+    )
     assert cfg.budget.max_usd_per_review == 1.5
 
 
@@ -42,14 +45,23 @@ def test_the_bench_client_serves_the_mapping_config_hides_history_and_refuses_wr
 
 
 def test_a_dry_run_becomes_an_outcome_with_candidates_posted_findings_and_cost():
-    gh = FakeGitHub(make_pr(), [make_file("app/db.py", PATCH)],
-                    texts={"app/db.py": source_file(), CONFIG_PATH: config_text(MAPPING, 2.0)})
-    candidates = [make_candidate("app/db.py", 5, title="major issue 5", body="w5 x5 y5"),
-                  make_candidate("app/db.py", 30, title="nit issue 30", body="w30 x30 y30")]
+    gh = FakeGitHub(
+        make_pr(),
+        [make_file("app/db.py", PATCH)],
+        texts={"app/db.py": source_file(), CONFIG_PATH: config_text(MAPPING, 2.0)},
+    )
+    candidates = [
+        make_candidate("app/db.py", 5, title="major issue 5", body="w5 x5 y5"),
+        make_candidate("app/db.py", 30, title="nit issue 30", body="w30 x30 y30"),
+    ]
     settings = Settings(mode=Mode.OFF, bot_login="b[bot]", github_token="tok", dry_run=True)
-    result = sync(run)(gh, Trigger(7, manual=True), settings,
-                       model_factory=lambda budget: verifier_by_title(budget=budget, usd=0.01),
-                       find=finder_returning(candidates))
+    result = sync(run)(
+        gh,
+        Trigger(7, manual=True),
+        settings,
+        model_factory=lambda budget: verifier_by_title(budget=budget, usd=0.01),
+        find=finder_returning(candidates),
+    )
 
     outcome = to_outcome(MAPPING, CASE, 12.34, result)
 
@@ -62,11 +74,21 @@ def test_a_dry_run_becomes_an_outcome_with_candidates_posted_findings_and_cost()
 
 
 def test_only_functional_bugs_become_known_issues():
-    row = {"pr_url_to_review": "https://github.com/org/dify/pull/6", "issues": [
-        {"title": "rule", "description": "d", "file_path": "a.py", "start_line": 1, "end_line": 1, "rule_name": "R"},
-        {"title": "bug", "description": "d", "file_path": "a.py", "start_line": 3, "end_line": 4},
-        {"title": "lost", "description": "d", "file_path": None, "start_line": None, "end_line": None},
-    ]}
+    row = {
+        "pr_url_to_review": "https://github.com/org/dify/pull/6",
+        "issues": [
+            {
+                "title": "rule",
+                "description": "d",
+                "file_path": "a.py",
+                "start_line": 1,
+                "end_line": 1,
+                "rule_name": "R",
+            },
+            {"title": "bug", "description": "d", "file_path": "a.py", "start_line": 3, "end_line": 4},
+            {"title": "lost", "description": "d", "file_path": None, "start_line": None, "end_line": None},
+        ],
+    }
     case = to_case(row)
     assert case.id == "dify#6"
     assert [(i.id, i.title, i.path) for i in case.issues] == [("dify#6/1", "bug", "a.py"), ("dify#6/2", "lost", None)]

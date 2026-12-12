@@ -28,3 +28,19 @@ The Sift workflow runs `uses: ./`, so a PR runs its own copy of Sift. A PR opene
 6. Close the PR (never merge it) and remove its worktree.
 
 Each push costs a few cents of model credit and about 2 minutes.
+
+## Running the tests
+
+The `Tests` workflow runs `ruff check`, `ruff format --check`, `mypy` and `pytest` on every PR. To run them locally, make a
+virtualenv outside the repo (the session scratchpad works) and install Sift with its dev tools:
+
+```bash
+python3 -m venv <venv>
+<venv>/bin/pip install -e ".[dev]"
+<venv>/bin/ruff format .
+<venv>/bin/ruff check .
+<venv>/bin/mypy
+<venv>/bin/pytest -q
+```
+
+Keep `".[dev]"` quoted. In zsh, an unquoted `$dir[dev]` reads as an array index.

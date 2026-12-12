@@ -28,6 +28,7 @@ class FakeGitHub:
         self.comment_log: list[dict] = []
         self.reactions: dict[int, list[dict]] = {}
         self.reject_approvals = False
+        self.prior_id: int | None = None
         self.reject_dismissals = False
         self.created: list[dict] = []
         self.dismissed: list[tuple[int, str]] = []
@@ -77,21 +78,44 @@ class FakeGitHub:
         if event == "APPROVE" and self.reject_approvals:
             raise GitHubError(422, "Can not approve your own pull request")
         review_id = self._id()
-        self.created.append({"id": review_id, "commit_id": commit_id, "body": body, "event": event,
-                             "comments": comments})
-        self.review_log.append({"id": review_id, "node_id": f"R{review_id}",
-                                "state": "APPROVED" if event == "APPROVE" else "COMMENTED",
-                                "body": body, "user": {"login": BOT}})
+        self.created.append(
+            {"id": review_id, "commit_id": commit_id, "body": body, "event": event, "comments": comments}
+        )
+        self.review_log.append(
+            {
+                "id": review_id,
+                "node_id": f"R{review_id}",
+                "state": "APPROVED" if event == "APPROVE" else "COMMENTED",
+                "body": body,
+                "user": {"login": BOT},
+            }
+        )
         for comment in comments:
             comment_id = self._id()
-            self.comment_log.append({"id": comment_id, "node_id": f"C{comment_id}", "body": comment["body"],
-                                     "user": {"login": BOT}})
-            self.threads.append({
-                "id": f"T{comment_id}", "isResolved": False, "isOutdated": False, "path": comment["path"],
-                "line": comment["line"], "originalLine": comment["line"], "resolvedBy": None,
-                "comments": {"nodes": [{"databaseId": comment_id, "body": comment["body"],
-                                        "diffHunk": f"@@ -1 +1 @@\n+do_thing_{comment['line']}()",
-                                        "originalCommit": {"oid": commit_id}}]}})
+            self.comment_log.append(
+                {"id": comment_id, "node_id": f"C{comment_id}", "body": comment["body"], "user": {"login": BOT}}
+            )
+            self.threads.append(
+                {
+                    "id": f"T{comment_id}",
+                    "isResolved": False,
+                    "isOutdated": False,
+                    "path": comment["path"],
+                    "line": comment["line"],
+                    "originalLine": comment["line"],
+                    "resolvedBy": None,
+                    "comments": {
+                        "nodes": [
+                            {
+                                "databaseId": comment_id,
+                                "body": comment["body"],
+                                "diffHunk": f"@@ -1 +1 @@\n+do_thing_{comment['line']}()",
+                                "originalCommit": {"oid": commit_id},
+                            }
+                        ]
+                    },
+                }
+            )
         return {"id": review_id}
 
     def minimize(self, node_id, classifier):
@@ -138,32 +162,42 @@ class FakeGitHub:
                 review["state"] = "DISMISSED"
 
     def create_check_run(self, *, head_sha, name, conclusion, title, summary):
-        self.checks.append({"head_sha": head_sha, "name": name, "conclusion": conclusion, "title": title,
-                            "summary": summary})
+        self.checks.append(
+            {"head_sha": head_sha, "name": name, "conclusion": conclusion, "title": title, "summary": summary}
+        )
         return {}
 
     def seed_approval(self, commit: str, state: str = "APPROVED") -> int:
         review_id = self._id()
-        self.review_log.append({"id": review_id, "state": state, "user": {"login": BOT},
-                                "body": f"ok <!-- sift:approval sha={commit} -->"})
+        self.review_log.append(
+            {"id": review_id, "state": state, "user": {"login": BOT}, "body": f"ok <!-- sift:approval sha={commit} -->"}
+        )
         return review_id
 
 
 def finder_returning(candidates, **result_args):
     async def find(pr_url, cfg, token):
         return FinderResult(candidates=tuple(candidates), **result_args)
+
     return find
 
 
 def verifier_by_title(intent: str = "new", **billing) -> FakeModel:
     """Confirms every candidate (severity is the first word of its title, evidence the line it points at)
     and answers intent questions with `intent`."""
+
     def answer(model, system, user):
         if "how the newer state relates" in system:
             return {"intent": intent}
         title = user.split("Finding at lines ")[1].split(": ", 1)[1].split("\n")[0]
         line = user.split("Finding at lines ")[1].split("-")[0]
-        return {"verdict": "confirmed", "severity": title.split()[0], "category": "logic", "confidence": 0.9,
-                "evidence": f"do_thing_{line}()", "reason": "yes"}
-    return FakeModel(answer, **billing)
+        return {
+            "verdict": "confirmed",
+            "severity": title.split()[0],
+            "category": "logic",
+            "confidence": 0.9,
+            "evidence": f"do_thing_{line}()",
+            "reason": "yes",
+        }
 
+    return FakeModel(answer, **billing)

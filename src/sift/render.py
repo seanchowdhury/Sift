@@ -91,8 +91,10 @@ def finding_text(finding: Finding, *, dismissible: bool) -> str:
     parts = [f"**{_badge(finding.severity)}** · {_title(finding)}", clean(candidate.body)]
     if candidate.suggestion:
         fence = _fence(candidate.suggestion)
-        parts.append(f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
-                     f"\n{fence}\n</details>")
+        parts.append(
+            f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
+            f"\n{fence}\n</details>"
+        )
     found_by = ", ".join((candidate.lens, *finding.also_found_by))
     hint = " React with 👎 to dismiss this finding." if dismissible else ""
     parts.append(f"<sub>Found by: {found_by}.{hint}</sub>")
@@ -104,8 +106,12 @@ def inline_comment(finding: Finding, visible: frozenset[int]) -> InlineComment |
     if placed is None:
         return None
     line, start = placed
-    return InlineComment(finding.span.path, line, start,
-                         finding_text(finding, dismissible=True) + "\n" + fingerprint_marker(finding.fingerprint))
+    return InlineComment(
+        finding.span.path,
+        line,
+        start,
+        finding_text(finding, dismissible=True) + "\n" + fingerprint_marker(finding.fingerprint),
+    )
 
 
 @dataclass(frozen=True)
@@ -140,10 +146,18 @@ def one_line(finding: Finding) -> str:
     return f"- **{_badge(finding.severity)}** `{finding.span}` · {_title(finding)}"
 
 
-def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_reviewed: int,
-                  visible: Mapping[str, frozenset[int]], approval_sha: str | None = None,
-                  threads_resolved: int = 0, threads_unresolved: int = 0,
-                  earlier_open: Sequence[str] = ()) -> RenderedReview:
+def render_review(
+    triage: Triage,
+    action: Action,
+    coverage: Coverage,
+    *,
+    files_reviewed: int,
+    visible: Mapping[str, frozenset[int]],
+    approval_sha: str | None = None,
+    threads_resolved: int = 0,
+    threads_unresolved: int = 0,
+    earlier_open: Sequence[str] = (),
+) -> RenderedReview:
     """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
 
     `threads_resolved` counts fixed threads Sift resolved, `threads_unresolved` fixed ones it could not resolve, and
@@ -167,19 +181,28 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
     elif triage.summary or triage.carried or earlier_open:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing new worth a comment."
     elif not coverage.complete:
-        headline = (f"Sift reviewed {files_reviewed} file(s) but could not finish, "
-                    "so no findings does not mean the PR is clean.")
+        headline = (
+            f"Sift reviewed {files_reviewed} file(s) but could not finish, "
+            "so no findings does not mean the PR is clean."
+        )
     else:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing worth a comment."
     sections = [headline]
 
     if outside:
-        sections.append("**Findings on lines outside the diff**\n\n" + "\n\n".join(
-            f"`{f.span}`\n\n{finding_text(f, dismissible=False)}\n{fingerprint_marker(f.fingerprint)}"
-            for f in outside))
+        sections.append(
+            "**Findings on lines outside the diff**\n\n"
+            + "\n\n".join(
+                f"`{f.span}`\n\n{finding_text(f, dismissible=False)}\n{fingerprint_marker(f.fingerprint)}"
+                for f in outside
+            )
+        )
     if triage.summary:
-        sections.append(f"<details><summary>{len(triage.summary)} more finding(s) not posted inline</summary>\n\n"
-                        + "\n".join(one_line(f) for f in triage.summary) + "\n\n</details>")
+        sections.append(
+            f"<details><summary>{len(triage.summary)} more finding(s) not posted inline</summary>\n\n"
+            + "\n".join(one_line(f) for f in triage.summary)
+            + "\n\n</details>"
+        )
     open_now = [one_line(f) for f in triage.inline] + list(earlier_open)
     if open_now:
         parts = [f"**{len(open_now)} open finding(s) to address**"]
@@ -198,8 +221,10 @@ def render_review(triage: Triage, action: Action, coverage: Coverage, *, files_r
     if threads_resolved:
         notes.append(f"{threads_resolved} earlier finding(s) fixed and resolved")
     if threads_unresolved:
-        notes.append(f"{threads_unresolved} earlier finding(s) fixed, but Sift could not resolve their threads "
-                     "(the token needs `contents: write`)")
+        notes.append(
+            f"{threads_unresolved} earlier finding(s) fixed, but Sift could not resolve their threads "
+            "(the token needs `contents: write`)"
+        )
     if triage.dismissed:
         notes.append(f"{triage.dismissed} dismissed")
     if triage.rejected:
@@ -222,8 +247,9 @@ class CheckOutput:
     summary: str
 
 
-def check_output(triage: Triage, fail_on: Severity | None, coverage: Coverage, *,
-                 rules_block: bool = False) -> CheckOutput:
+def check_output(
+    triage: Triage, fail_on: Severity | None, coverage: Coverage, *, rules_block: bool = False
+) -> CheckOutput:
     survivors = triage.survivors
     if fail_on is not None and any(f.blocks(rules_block) and f.severity >= fail_on for f in survivors):
         conclusion: CheckConclusion = "failure"

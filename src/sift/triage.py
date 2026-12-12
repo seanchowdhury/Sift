@@ -68,8 +68,10 @@ def _same_cause(a: _Entry, b: _Entry) -> bool:
         return False
     if _squash(a.confirmed.evidence) == _squash(b.confirmed.evidence):
         return True
-    return _similarity(f"{a.candidate.title} {a.candidate.body}", f"{b.candidate.title} {b.candidate.body}") \
+    return (
+        _similarity(f"{a.candidate.title} {a.candidate.body}", f"{b.candidate.title} {b.candidate.body}")
         >= TEXT_SIMILARITY
+    )
 
 
 def _groups(entries: Sequence[_Entry]) -> list[list[_Entry]]:
@@ -101,8 +103,9 @@ def _order(finding: Finding) -> tuple[float, str, int]:
     return -finding.score, finding.span.path, finding.span.start
 
 
-def triage(verified: Sequence[Verified], review: ReviewConfig, previous: Collection[str],
-           dismissed: Collection[str]) -> Triage:
+def triage(
+    verified: Sequence[Verified], review: ReviewConfig, previous: Collection[str], dismissed: Collection[str]
+) -> Triage:
     """`previous` holds fingerprints of Sift's earlier comments on this PR, `dismissed` those with a thumbs-down."""
     entries: list[_Entry] = []
     rejected = 0

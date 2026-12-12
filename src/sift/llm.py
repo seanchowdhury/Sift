@@ -45,12 +45,18 @@ class Budget:
         if self.exhausted:
             raise BudgetExceeded(f"the review budget of ${self.limit_usd:.2f} is used up")
 
-    def charge(self, role: Role, model: str, *, usd: float, prompt_tokens: int = 0, completion_tokens: int = 0,
-               calls: int = 1) -> None:
+    def charge(
+        self, role: Role, model: str, *, usd: float, prompt_tokens: int = 0, completion_tokens: int = 0, calls: int = 1
+    ) -> None:
         earlier = self._ledger.get(role) or RoleUsage(model, 0, 0, 0, 0.0)
         self._ledger[role] = replace(
-            earlier, model=model, calls=earlier.calls + calls, prompt_tokens=earlier.prompt_tokens + prompt_tokens,
-            completion_tokens=earlier.completion_tokens + completion_tokens, usd=earlier.usd + usd)
+            earlier,
+            model=model,
+            calls=earlier.calls + calls,
+            prompt_tokens=earlier.prompt_tokens + prompt_tokens,
+            completion_tokens=earlier.completion_tokens + completion_tokens,
+            usd=earlier.usd + usd,
+        )
 
 
 class ModelClient(Protocol):
@@ -66,7 +72,7 @@ def extract_json(text: str) -> dict:
     candidates = [text, *(m.group(1).strip() for m in _FENCE.finditer(text))]
     start, end = text.find("{"), text.rfind("}")
     if 0 <= start < end:
-        candidates.append(text[start:end + 1])
+        candidates.append(text[start : end + 1])
     for candidate in candidates:
         try:
             value = json.loads(candidate)
@@ -83,7 +89,8 @@ def finder_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> f
 
     try:
         prompt, completion = litellm.cost_per_token(
-            model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+            model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens
+        )
         return float(prompt + completion)
     except Exception:
         log.warning("no price known for %s; the finder cost is not counted", model)
@@ -114,6 +121,11 @@ class LiteLLMClient:
             log.warning("no price known for %s; this call is not counted against the budget", model)
             usd = 0.0
         tokens = getattr(response, "usage", None)
-        self.budget.charge(role, model, usd=usd, prompt_tokens=int(getattr(tokens, "prompt_tokens", 0) or 0),
-                           completion_tokens=int(getattr(tokens, "completion_tokens", 0) or 0))
+        self.budget.charge(
+            role,
+            model,
+            usd=usd,
+            prompt_tokens=int(getattr(tokens, "prompt_tokens", 0) or 0),
+            completion_tokens=int(getattr(tokens, "completion_tokens", 0) or 0),
+        )
         return extract_json(response.choices[0].message.content or "")

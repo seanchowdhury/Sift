@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "respx", "ruff"]
+dev = ["pytest", "respx", "ruff==0.17.7", "mypy==2.4.1", "types-PyYAML"]
 
 [project.scripts]
 sift = "sift.__main__:main"
@@ -31,6 +31,12 @@ pythonpath = ["src", "."]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+# The sketches in docs are compact on purpose. Format only real code.
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+files = ["src", "benchmark", "tests"]
+python_version = "3.12"

@@ -68,8 +68,10 @@ async def test_the_client_bills_each_call_to_the_role_it_names(monkeypatch):
     client = LiteLLMClient(budget)
     assert await client.complete_json("verifier", "v/m", "sys", "user") == {"ok": True}
     await client.complete_json("summarizer", "s/m", "sys", "user")
-    assert budget.usage == {"verifier": RoleUsage("v/m", 1, 120, 30, 0.002),
-                            "summarizer": RoleUsage("s/m", 1, 120, 30, 0.002)}
+    assert budget.usage == {
+        "verifier": RoleUsage("v/m", 1, 120, 30, 0.002),
+        "summarizer": RoleUsage("s/m", 1, 120, 30, 0.002),
+    }
 
 
 @sync

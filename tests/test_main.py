@@ -30,11 +30,18 @@ def test_sift_review_comment_triggers_a_manual_run_by_its_author(body):
     assert parse_event("issue_comment", comment(body)) == Trigger(5, manual=True, actor="maint")
 
 
-@pytest.mark.parametrize("payload", [
-    comment("/sift reviewer"), comment("please /sift review"), comment("/sift"), comment("lgtm"),
-    comment("/sift review", action="edited"), comment("/sift review", action="deleted"),
-    comment("/sift review", on_pr=False),
-])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        comment("/sift reviewer"),
+        comment("please /sift review"),
+        comment("/sift"),
+        comment("lgtm"),
+        comment("/sift review", action="edited"),
+        comment("/sift review", action="deleted"),
+        comment("/sift review", on_pr=False),
+    ],
+)
 def test_everything_else_is_ignored(payload):
     assert isinstance(parse_event("issue_comment", payload), Ignored)
 
@@ -47,7 +54,10 @@ def test_dry_run_output_shows_the_review_inline_comments_decision_and_check():
     result = RunResult(
         make_record(),
         review=RenderedReview("the body", (InlineComment("a.py", 12, 10, "inline text"),)),
-        event="COMMENT", action=WouldNotApprove(("too big",)), check=CheckOutput("failure", "1 finding(s)", "details"))
+        event="COMMENT",
+        action=WouldNotApprove(("too big",)),
+        check=CheckOutput("failure", "1 finding(s)", "details"),
+    )
     text = format_dry_run(result)
     assert "event: COMMENT" in text and "the body" in text
     assert "a.py:10-12" in text and "inline text" in text
@@ -68,8 +78,12 @@ def test_missing_token_or_bad_url_exit_with_a_usage_error(capsys):
 def test_an_ignored_actions_event_exits_zero_without_touching_github(tmp_path, capsys):
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"action": "closed", "pull_request": {"number": 1}}))
-    env = {"GITHUB_TOKEN": "t", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
-           "GITHUB_REPOSITORY": "o/r"}
+    env = {
+        "GITHUB_TOKEN": "t",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_REPOSITORY": "o/r",
+    }
     assert main([], env=env) == 0
     assert "ignoring event" in capsys.readouterr().out
 
@@ -77,8 +91,13 @@ def test_an_ignored_actions_event_exits_zero_without_touching_github(tmp_path, c
 def actions_env(tmp_path, **extra):
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"action": "opened", "pull_request": {"number": 7}}))
-    return {"GITHUB_TOKEN": "t", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
-            "GITHUB_REPOSITORY": "acme/widgets", **extra}
+    return {
+        "GITHUB_TOKEN": "t",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_REPOSITORY": "acme/widgets",
+        **extra,
+    }
 
 
 def stub_run(monkeypatch, outcome):
@@ -93,8 +112,10 @@ def stub_run(monkeypatch, outcome):
 
 def test_a_run_writes_its_record_and_appends_the_summary(tmp_path, monkeypatch, capsys):
     record = make_record(pr_number=7)
-    stub_run(monkeypatch, RunResult(record, review=RenderedReview("b", ()), event="COMMENT",
-                                    check=CheckOutput("success", "ok", "fine")))
+    stub_run(
+        monkeypatch,
+        RunResult(record, review=RenderedReview("b", ()), event="COMMENT", check=CheckOutput("success", "ok", "fine")),
+    )
     summary = tmp_path / "summary.md"
     summary.write_text("earlier step\n")
     target = tmp_path / "out" / "record.json"
@@ -121,8 +142,13 @@ def test_the_record_goes_to_runner_temp_then_to_the_working_directory(tmp_path, 
 def test_a_dry_run_writes_the_record_and_says_where(tmp_path, monkeypatch, capsys):
     stub_run(monkeypatch, RunResult(make_record(dry_run=True), skipped="draft PR"))
     target = tmp_path / "dry.json"
-    assert main(["--pr-url", "https://github.com/acme/widgets/pull/7", "--dry-run"],
-                env={"GITHUB_TOKEN": "t", "SIFT_RECORD_PATH": str(target)}) == 0
+    assert (
+        main(
+            ["--pr-url", "https://github.com/acme/widgets/pull/7", "--dry-run"],
+            env={"GITHUB_TOKEN": "t", "SIFT_RECORD_PATH": str(target)},
+        )
+        == 0
+    )
     out = capsys.readouterr().out
     assert "Skipped: draft PR" in out and f"wrote the run record to {target}" in out
     assert RunRecord.from_json(target.read_text()).dry_run
@@ -133,11 +159,19 @@ def test_a_crash_writes_an_error_record_and_still_raises(tmp_path, monkeypatch):
     target = tmp_path / "record.json"
     summary = tmp_path / "summary.md"
     with pytest.raises(ConnectionError, match="github is down"):
-        main([], env=actions_env(tmp_path, SIFT_RECORD_PATH=str(target), GITHUB_STEP_SUMMARY=str(summary),
-                                 SIFT_APPROVALS="on"))
+        main(
+            [],
+            env=actions_env(
+                tmp_path, SIFT_RECORD_PATH=str(target), GITHUB_STEP_SUMMARY=str(summary), SIFT_APPROVALS="on"
+            ),
+        )
     record = RunRecord.from_json(target.read_text())
     assert (record.outcome, record.skip_reason, record.repository, record.pr_number) == (
-        "error", "ConnectionError", "acme/widgets", 7)
+        "error",
+        "ConnectionError",
+        "acme/widgets",
+        7,
+    )
     assert (record.trigger, record.approval_mode, record.total_usd) == ("pull_request", "on", 0)
     assert "**error**" in summary.read_text()
 
@@ -146,6 +180,11 @@ def test_an_ignored_event_leaves_no_record(tmp_path):
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"action": "closed", "pull_request": {"number": 1}}))
     target = tmp_path / "record.json"
-    env = {"GITHUB_TOKEN": "t", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
-           "GITHUB_REPOSITORY": "o/r", "SIFT_RECORD_PATH": str(target)}
+    env = {
+        "GITHUB_TOKEN": "t",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_REPOSITORY": "o/r",
+        "SIFT_RECORD_PATH": str(target),
+    }
     assert main([], env=env) == 0 and not target.exists()

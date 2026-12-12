@@ -34,8 +34,16 @@ def test_example_workflow_reads_approvals_from_the_variable_and_skips_forks():
 
 def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
     action = yaml.safe_load((ROOT / "action.yml").read_text())
-    assert set(action["inputs"]) == {"anthropic-api-key", "gemini-api-key", "app-id", "app-private-key",
-                                     "github-token", "approvals", "python-version", "record-retention-days"}
+    assert set(action["inputs"]) == {
+        "anthropic-api-key",
+        "gemini-api-key",
+        "app-id",
+        "app-private-key",
+        "github-token",
+        "approvals",
+        "python-version",
+        "record-retention-days",
+    }
     assert action["inputs"]["github-token"]["default"] == "${{ github.token }}"
     assert action["inputs"]["approvals"]["default"] == ""
     steps = action["runs"]["steps"]
@@ -44,8 +52,14 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
     assert len(minting) == 1 and minting[0]["if"] == "inputs.app-id != ''"
     assert any('pip install "${{ github.action_path }}"' in s.get("run", "") for s in steps)
     (final,) = [s for s in steps if s.get("run") == "sift"]
-    assert set(final["env"]) == {"GITHUB_TOKEN", "SIFT_BOT_LOGIN", "SIFT_APPROVALS", "ANTHROPIC_API_KEY",
-                                 "GEMINI_API_KEY", "SIFT_RECORD_PATH"}
+    assert set(final["env"]) == {
+        "GITHUB_TOKEN",
+        "SIFT_BOT_LOGIN",
+        "SIFT_APPROVALS",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "SIFT_RECORD_PATH",
+    }
 
 
 def test_action_uploads_the_run_record_even_after_a_failure_but_only_when_it_exists():
@@ -58,8 +72,10 @@ def test_action_uploads_the_run_record_even_after_a_failure_but_only_when_it_exi
     assert steps.index(run_step) < steps.index(look) < steps.index(upload)
     assert look["if"] == "always()"
     assert upload["if"] == "always() && steps.record.outputs.exists == 'true'"
-    assert upload["with"]["name"] == ("sift-run-${{ github.event.pull_request.number || github.event.issue.number }}"
-                                      "-${{ github.run_id }}-${{ github.run_attempt }}")
+    assert upload["with"]["name"] == (
+        "sift-run-${{ github.event.pull_request.number || github.event.issue.number }}"
+        "-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
     assert upload["with"]["path"] == run_step["env"]["SIFT_RECORD_PATH"] == "${{ runner.temp }}/sift-run.json"
     assert upload["with"]["retention-days"] == "${{ inputs.record-retention-days }}"
 

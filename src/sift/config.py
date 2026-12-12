@@ -180,15 +180,20 @@ def _model(value: Any, where: str) -> str:
 def _parse_roles(raw: Mapping[str, Any]) -> Roles:
     section = _section(raw, "roles", {"finder", "verifier", "summarizer"})
     defaults = Roles()
-    return Roles(**{
-        name: _model(section[name], f"roles.{name}") if name in section else getattr(defaults, name)
-        for name in ("finder", "verifier", "summarizer")
-    })
+    return Roles(
+        **{
+            name: _model(section[name], f"roles.{name}") if name in section else getattr(defaults, name)
+            for name in ("finder", "verifier", "summarizer")
+        }
+    )
 
 
 def _parse_review(raw: Mapping[str, Any]) -> ReviewConfig:
-    s = _section(raw, "review", {"level", "max_inline_findings", "min_severity", "lenses", "enable",
-                                     "max_rule_findings", "rules_block"})
+    s = _section(
+        raw,
+        "review",
+        {"level", "max_inline_findings", "min_severity", "lenses", "enable", "max_rule_findings", "rules_block"},
+    )
     level = s.get("level", "standard")
     if level not in LEVELS:
         raise ConfigError(f"`review.level` must be one of: {', '.join(LEVELS)}")
@@ -224,8 +229,19 @@ def _parse_scope(raw: Mapping[str, Any]) -> ScopeConfig:
 
 
 def _parse_approval(raw: Mapping[str, Any]) -> ApprovalPolicy:
-    s = _section(raw, "approval", {"max_severity", "max_lines_changed", "allowed_paths", "protected_paths",
-                                   "allowed_authors", "required_labels", "reuse"})
+    s = _section(
+        raw,
+        "approval",
+        {
+            "max_severity",
+            "max_lines_changed",
+            "allowed_paths",
+            "protected_paths",
+            "allowed_authors",
+            "required_labels",
+            "reuse",
+        },
+    )
     reuse = s.get("reuse", DEFAULT_REUSE)
     if not isinstance(reuse, str):
         raise ConfigError("`approval.reuse` must be a string")

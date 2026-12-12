@@ -20,8 +20,8 @@ SAMPLE = {
                 "issue_content": "The query is built with an f-string from request data.",
                 "start_line": 41,
                 "end_line": 43,
-                "existing_code": "cursor.execute(f\"select * from t where id={uid}\")",
-                "improved_code": "cursor.execute(\"select * from t where id=%s\", (uid,))\n",
+                "existing_code": 'cursor.execute(f"select * from t where id={uid}")',
+                "improved_code": 'cursor.execute("select * from t where id=%s", (uid,))\n',
                 "confidence": 9,
             },
             {
@@ -101,11 +101,14 @@ def test_repo_cannot_loosen_forced_settings_through_the_environment():
     assert env["CONFIG__PUBLISH_OUTPUT"] == "false" and env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
 
 
-@pytest.mark.parametrize("level, expected", [
-    ("quick", [("logic", "security", "concurrency", "api_contract")]),
-    ("standard", [("logic", "api_contract"), ("security", "concurrency")]),
-    ("deep", [("logic",), ("security",), ("concurrency",), ("api_contract",)]),
-])
+@pytest.mark.parametrize(
+    "level, expected",
+    [
+        ("quick", [("logic", "security", "concurrency", "api_contract")]),
+        ("standard", [("logic", "api_contract"), ("security", "concurrency")]),
+        ("deep", [("logic",), ("security",), ("concurrency",), ("api_contract",)]),
+    ],
+)
 def test_levels_group_lenses_into_tasks(level, expected):
     cfg = parse_config(f"review:\n  level: {level}")
     assert [tuple(c.name for c in t.concerns) for t in plan_tasks(cfg, "u")] == expected
@@ -136,8 +139,9 @@ async def test_find_collects_candidates_usage_and_coverage_from_each_pass():
         out.write_text(json.dumps(data))
         return 0
 
-    result = await find("https://github.com/o/r/pull/1", parse_config(None), "tok", runner=runner,
-                        base_env={"PATH": "/bin"})
+    result = await find(
+        "https://github.com/o/r/pull/1", parse_config(None), "tok", runner=runner, base_env={"PATH": "/bin"}
+    )
     assert len(seen) == 2
     argv = seen[0][0]
     assert argv[:3] == [sys.executable, "-m", "pr_agent.cli"] and argv[-1] == "review"

@@ -24,6 +24,9 @@ Any text a model wrote that ends up in a GitHub comment, review or check goes th
 ## No silent broad excepts
 `except Exception` or a bare `except` must log the error and turn it into a visible outcome, such as a `Rejected` verdict or a coverage problem. It must not `pass` or return a value that looks like success.
 
+## A model answer cannot loosen blocking on its own
+A name or label a model cites, such as a REVIEW.md rule, is matched exactly against a parsed list, never with a substring check against free text. A verdict that makes a finding non-blocking must also depend on where the finding came from, such as the finder pass that raised it, and not on model text alone.
+
 ## I/O stays in the shell modules
 Only the boundary modules `run.py`, `github.py`, `llm.py`, `finder.py`, `agent_harness.py`, `agents.py`, `workspace.py`, `backend.py` and `__main__.py` may call the network, start subprocesses, touch the filesystem outside the cache or read environment variables. Other modules in `src/sift/` take what they need as arguments.
 

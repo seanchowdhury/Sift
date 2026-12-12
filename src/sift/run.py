@@ -34,7 +34,7 @@ from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triag
 from sift.estimate import estimate
 from sift.github import GitHubError
 from sift.harness import FinderResult
-from sift.llm import Budget, BudgetExceeded, ModelClient, token_cost_usd, token_price_usd
+from sift.llm import Budget, BudgetExceeded, ModelClient, token_price_usd
 from sift.render import (
     OVER_BUDGET_MARKER,
     CheckConclusion,
@@ -536,7 +536,7 @@ async def run(
             prompt_tokens=finder_result.prompt_tokens,
             completion_tokens=finder_result.completion_tokens,
             calls=finder_result.completed_passes,
-            usd=token_cost_usd(cfg.roles.finder, finder_result.prompt_tokens, finder_result.completion_tokens),
+            usd=token_price_usd(cfg.roles.finder, finder_result.prompt_tokens, finder_result.completion_tokens),
         )
 
     verified = await verify_all(
@@ -588,7 +588,7 @@ async def run(
         thread_plan,
         pr_url=pr.url,
         mechanical=len(scope.mechanical),
-        unpriced=cost.unpriced,
+        unpriced=tuple(sorted({*cost.unpriced, *budget.unpriced})),
     )
     check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
     if settings.dry_run:

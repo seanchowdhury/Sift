@@ -337,8 +337,7 @@ def test_config_and_guidance_come_from_the_base_commit_not_the_head():
 
 def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approval_is_blocked(monkeypatch):
     # The estimate comes in under the cap, and the finder then spends more than it.
-    monkeypatch.setattr("sift.run.token_price_usd", lambda *args: 0.0)
-    monkeypatch.setattr("sift.run.token_cost_usd", lambda *args: 0.6)
+    monkeypatch.setattr("sift.run.token_price_usd", lambda model, prompt, completion: 0.6 if prompt == 10 else 0.0)
     gh = world(config="budget:\n  max_usd_per_review: 0.5\n")
 
     class NeverCalled(LiteLLMClient):
@@ -410,7 +409,7 @@ def record_of(gh, candidates=(), *, mode=Mode.OFF, trigger=None, factory=None, f
 
 
 def test_the_record_of_a_reviewed_run_counts_findings_per_role_tokens_and_cost(monkeypatch):
-    monkeypatch.setattr("sift.run.token_cost_usd", lambda *args: 0.05)
+    monkeypatch.setattr("sift.run.token_price_usd", lambda *args: 0.05)
     gh = world()
     found = [issue(5, "blocker"), issue(10, "major"), issue(15, "major"), issue(20, "major")]
     record = record_of(
@@ -600,8 +599,25 @@ def test_skipping_over_the_budget_leaves_an_approval_alone_when_approvals_are_of
     assert gh.dismissed == []
 
 
-def test_a_model_with_no_known_price_is_reviewed_and_the_review_says_the_cost_was_not_checked(monkeypatch):
+def test_a_model_with_no_known_price_is_reviewed_and_the_review_says_its_cost_was_not_counted(monkeypatch):
     monkeypatch.setattr("sift.run.token_price_usd", lambda *args: None)
     gh = world(config="roles:\n  finder: acme/unknown\n")
     go(gh)
-    assert "no price known for acme/unknown" in gh.created[0]["body"]
+    assert (
+        "no price known for acme/unknown, gemini/gemini-3.8-flash, so their cost was not counted"
+        in gh.created[0]["body"]
+    )
+
+
+def test_a_verifier_call_with_no_known_price_is_named_in_the_review():
+    gh = world()
+
+    def factory(budget):
+        def answer(model, system, user):
+            budget.charge("verifier", "acme/mystery", usd=None)
+            return verifier_by_title().answer(model, system, user)
+
+        return FakeModel(answer)
+
+    record_of(gh, [issue(5)], factory=factory)
+    assert "no price known for acme/mystery" in gh.created[0]["body"]

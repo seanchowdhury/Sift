@@ -173,4 +173,4 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 - The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 50 PRs and found Sonnet finding with Opus verifying the best of them; Gemini mappings are not measured yet.
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.
 - 👎 dismisses inline comments only, and only from users with write access who are not the PR author. Findings on lines outside the diff go into the review body and cannot be dismissed.
-- The budget counts only calls that LiteLLM can price.
+- The budget counts only calls that LiteLLM can price. The review names any model it could not price.

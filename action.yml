@@ -60,17 +60,32 @@ runs:
   steps:
     - name: Create GitHub App token
       id: app
-      if: inputs.app-id != ''
+      if: >-
+        inputs.app-id != '' &&
+        !((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.thumbs-up-pr == '')
       uses: actions/create-github-app-token@v3
       with:
         app-id: ${{ inputs.app-id }}
         private-key: ${{ inputs.app-private-key }}
 
+    # The thumbs-up look only reads PRs, comments and reactions, so its token can write nothing.
+    - name: Create a read-only GitHub App token for the thumbs-up look
+      id: app-look
+      if: >-
+        inputs.app-id != '' &&
+        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.thumbs-up-pr == ''
+      uses: actions/create-github-app-token@v3
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-private-key }}
+        permission-contents: read
+        permission-pull-requests: read
+
     - name: Work out who Sift signs in as
       id: identity
       shell: bash
       env:
-        APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        APP_SLUG: ${{ steps.app.outputs.app-slug || steps.app-look.outputs.app-slug }}
       run: |
         if [ -n "$APP_SLUG" ]; then
           echo "login=${APP_SLUG}[bot]" >> "$GITHUB_OUTPUT"
@@ -105,7 +120,7 @@ runs:
       shell: bash
       env:
         SIFT_THUMBS_UP_PR: ${{ inputs.thumbs-up-pr }}
-        GITHUB_TOKEN: ${{ steps.app.outputs.token || inputs.github-token }}
+        GITHUB_TOKEN: ${{ steps.app.outputs.token || steps.app-look.outputs.token || inputs.github-token }}
         SIFT_BOT_LOGIN: ${{ steps.identity.outputs.login }}
         SIFT_APPROVALS: ${{ inputs.approvals }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}

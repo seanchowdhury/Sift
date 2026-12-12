@@ -55,8 +55,18 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
     assert action["inputs"]["approvals"]["default"] == ""
     steps = action["runs"]["steps"]
     assert action["runs"]["using"] == "composite"
-    minting = [s for s in steps if _uses(s, "actions/create-github-app-token")]
-    assert len(minting) == 1 and minting[0]["if"] == "inputs.app-id != ''"
+    minting = {s["id"]: s for s in steps if _uses(s, "actions/create-github-app-token")}
+    assert set(minting) == {"app", "app-look"}
+    assert all(step["if"].startswith("inputs.app-id != ''") for step in minting.values())
+    assert "permission-contents" not in minting["app"]["with"]
+    assert minting["app-look"]["with"]["permission-contents"] == "read"
+    assert minting["app-look"]["with"]["permission-pull-requests"] == "read"
+    assert set(minting["app-look"]["with"]) == {
+        "app-id",
+        "private-key",
+        "permission-contents",
+        "permission-pull-requests",
+    }
     assert any('pip install "${{ github.action_path }}"' in s.get("run", "") for s in steps)
     (final,) = [s for s in steps if s.get("run") == "sift"]
     assert set(final["env"]) == {

@@ -53,8 +53,8 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # It only reads PRs, comments, reactions and collaborator permissions. A GitHub App token keeps the app's own
-    # permissions, which this block cannot narrow.
+    # It only reads PRs, comments, reactions and collaborator permissions. With a GitHub App, the action asks for
+    # a token with the same read-only scopes.
     permissions:
       contents: read
       pull-requests: read

@@ -26,9 +26,12 @@ Mechanical = Literal["whitespace", "rename"]
 INDENTATION_FREE = frozenset(
     (
         ".c .cc .cjs .cpp .cs .css .cxx .dart .go .h .hpp .java .js .json .jsx .kt .kts "
-        ".less .lua .m .mjs .mm .php .rb .rs .scala .scss .sql .swift .ts .tsx"
+        ".less .lua .m .mjs .mm .php .rb .rs .scss .sql .swift .ts .tsx"
     ).split()
 )
+
+
+PLAIN_WHITESPACE = " \t\r"  # other characters, such as \f or U+2028, are line breaks in some languages
 
 
 def mechanical(file: ChangedFile) -> Mechanical | None:
@@ -51,7 +54,7 @@ def _blocks(patch: str) -> Iterator[tuple[list[str], list[str]]]:
     it guards."""
     removed: list[str] = []
     added: list[str] = []
-    for line in patch.splitlines():
+    for line in patch.split("\n"):  # splitlines() would also split on \f, U+2028 and others
         if line.startswith("-"):
             removed.append(line[1:])
         elif line.startswith("+"):
@@ -66,7 +69,7 @@ def _blocks(patch: str) -> Iterator[tuple[list[str], list[str]]]:
 
 
 def _normalized(lines: list[str], indentation_free: bool) -> list[str]:
-    stripped = (line.strip() if indentation_free else line.rstrip() for line in lines)
+    stripped = (line.strip(PLAIN_WHITESPACE) if indentation_free else line.rstrip(PLAIN_WHITESPACE) for line in lines)
     return [line for line in stripped if line]
 
 

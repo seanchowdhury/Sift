@@ -48,6 +48,12 @@ def test_a_file_whose_hunks_differ_only_in_whitespace_is_mechanical(path, patch)
         ("app.js", "@@ -1 +1 @@\n-a();  \n+a();\n@@ -9 +9 @@\n-b();\n+c();"),
         # A line moved past an unchanged line in the same hunk.
         ("app.js", "@@ -1,3 +1,3 @@\n-check();\n run();\n+check();"),
+        # Characters some languages read as a line break hide code from a split on any line boundary.
+        ("app.js", "@@ -1 +1 @@\n-x = 1;\n+x = 1;\u2028evil();"),
+        ("app.js", "@@ -1 +1 @@\n-x = 1;\n+x = 1;\x0cevil();"),
+        ("app.js", "@@ -1 +1 @@\n-go();\n+\u2028go();"),
+        # Scala 3 indentation is code.
+        ("App.scala", "@@ -1,3 +1,3 @@\n if ready then\n   start()\n-stop()\n+  stop()"),
         # Lines reordered inside one hunk.
         ("app.js", "@@ -1,2 +1,2 @@\n-auth();\n-serve();\n+serve();\n+auth();"),
     ],

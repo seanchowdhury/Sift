@@ -20,9 +20,9 @@ from sift.domain import DEFAULT_OFF, Category, Severity
 CONFIG_PATH = ".sift.yml"
 GUIDANCE_PATH = "REVIEW.md"
 
-DEFAULT_FINDER = "anthropic/claude-sonnet-5-5"
-DEFAULT_VERIFIER = "gemini/gemini-3.8-flash"
-DEFAULT_SUMMARIZER = "gemini/gemini-3.8-flash"
+DEFAULT_FINDER = "openai/gpt-6.3-astra"
+DEFAULT_VERIFIER = "anthropic/claude-sonnet-5-5"
+DEFAULT_SUMMARIZER = "anthropic/claude-haiku-5-5"
 
 BUILTIN_PROTECTED_PATHS = (
     ".github/workflows/**",

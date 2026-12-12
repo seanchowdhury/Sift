@@ -598,8 +598,8 @@ def test_a_model_with_no_known_price_is_reviewed_and_the_review_says_its_cost_wa
     gh = world(config="roles:\n  finder: acme/unknown\n")
     go(gh)
     assert (
-        "no price known for acme/unknown, gemini/gemini-3.8-flash, so their cost was not counted"
-        in gh.created[0]["body"]
+        "no price known for acme/unknown, anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5,"
+        " so their cost was not counted" in gh.created[0]["body"]
     )
 
 

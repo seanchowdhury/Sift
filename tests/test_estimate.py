@@ -37,7 +37,8 @@ def test_more_hunks_cost_more_because_the_finder_reads_context_around_each():
 def test_each_finder_pass_reads_the_whole_diff():
     files = [make_file("a.py", patch(300))]
     quick, deep = (parse_config(f"review:\n  level: {level}\n") for level in ("quick", "deep"))
-    assert cost(files, deep) > 3 * cost(files, quick)
+    finder_usd = [estimate(files, config, tokens_price([])).finder_usd for config in (quick, deep)]
+    assert finder_usd[1] > 3 * finder_usd[0]
 
 
 def test_review_md_is_paid_for_on_every_pass():

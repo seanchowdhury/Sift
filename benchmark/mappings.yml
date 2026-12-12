@@ -25,7 +25,7 @@ mappings:
     finder: anthropic/claude-haiku-5-5
     verifier: anthropic/claude-sonnet-5-5
     summarizer: anthropic/claude-haiku-5-5
-  # Sift's documented default (examples/.sift.yml).
+  # Sift's documented default until 2026-12-12.
   sonnet-gemini:
     finder: anthropic/claude-sonnet-5-5
     verifier: gemini/gemini-3.8-flash
@@ -50,7 +50,7 @@ mappings:
     finder: openai/gpt-6.3-astra
     verifier: anthropic/claude-opus-5-5
     summarizer: anthropic/claude-haiku-5-5
-  # OpenAI's flagship as the finder, with a cheaper verifier.
+  # Sift's default (examples/.sift.yml): OpenAI's flagship as the finder, with a cheaper verifier.
   astra-sonnet:
     finder: openai/gpt-6.3-astra
     verifier: anthropic/claude-sonnet-5-5

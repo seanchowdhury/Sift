@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from conftest import make_pr, sync
 
-from sift.config import parse_config
+from sift.config import DEFAULT_FINDER, parse_config
 from sift.domain import Span
 from sift.finder import PrAgentHarness, candidate_from, hidden_paths, parse_candidates, pr_agent_finder
 from sift.harness import plan_tasks
@@ -165,7 +165,7 @@ async def test_find_collects_candidates_usage_and_coverage_from_each_pass(monkey
     assert len(result.candidates) == 4
     assert {c.lens for c in result.candidates} == {"logic+api_contract", "security+concurrency"}
     assert [(c.harness, c.model, c.prompt_tokens, c.completion_tokens, c.billing) for c in result.charges] == [
-        ("pr-agent", "anthropic/claude-sonnet-5-5", 1200, 300, "api")
+        ("pr-agent", DEFAULT_FINDER, 1200, 300, "api")
     ] * 2
     assert all(c.usd == 0.5 for c in result.charges)
     assert result.unreviewed_files == {"big.py"} and result.failed_passes == 0

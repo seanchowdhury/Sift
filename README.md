@@ -120,6 +120,12 @@ Every key is optional. Unknown keys are errors.
 | `explain.findings` | `true` | Lead each finding with a plain-English version and fold the technical detail. The verifier writes it in the call it already makes. |
 | `explain.summary` | `true` | Open the review with what the PR does and why. One summarizer call per review. |
 | `check.fail_on` | `blocker` | The check fails at this severity or above. `never` disables failing. |
+| `orchestrate.label` | `sift:deep` | The PR label that turns on the multi-agent review. Nothing else does. |
+| `orchestrate.max_usd_per_review` | `3.0` | Spend cap for one orchestrated review. The verifier's share is reserved first. |
+| `orchestrate.max_files_per_task` | `25` | Files one task reads. A PR is split into areas, by top-level directory, to fit. |
+| `orchestrate.agents` | `pr-agent`, `claude-code` | Who reviews: `harness` (`pr-agent`, `claude-code`, `codex`), `model` and `concerns` (`logic`, `security`, `concurrency`, `api_contract`, `tests`). Codex needs `openai/<model-id>`. |
+| `context.max_chars` | `8000` | The most outside context an orchestrated finder reads. |
+| `context.providers` | `[pr-description]` | Where that context comes from. |
 
 Lockfiles, build output, minified files and generated code are always ignored. Workflows, `.github/actions`, `CODEOWNERS`, `.sift.yml`, `REVIEW.md` and `.pr_agent.toml` are always protected from approval.
 
@@ -167,6 +173,16 @@ After Sift dismisses an approval, it does not approve that PR again. A person mu
 The rule is a small expression. Conditions are `diff <op> <intent>` and `review = pass|fail`. Intents are ordered `identical < same_intent < small_extension < new`. Join conditions with `AND`, `OR` and parentheses. `review = pass` means this run's policy passed.
 
 If submitting an approval fails, for example the token lacks permission, Sift says it would approve and shows the error.
+
+## Orchestrated review (`sift:deep`)
+
+For a PR that needs more eyes, add the `sift:deep` label. Sift then runs several reviewers in parallel on assigned concerns and areas, merges what they report, and sends it through the same verify, triage and cap steps as any review. PR-Agent and Claude Code run by default, and Codex when you list it. A PR without the label is reviewed exactly as before.
+
+- The whole review is capped at `orchestrate.max_usd_per_review` ($3). The verifier's share is reserved first. A reviewer task that cannot get at least $0.10 is skipped, and the review says it is incomplete.
+- Orchestrated runs bill API keys, never a login. In the workflow, set `agents: claude-code codex` (whichever you use) so the action installs those CLIs, and pass the keys: `anthropic-api-key` for Claude Code and `openai-api-key` for Codex. Each CLI sees only its own key. A missing CLI fails its task and the review says it is incomplete.
+- The PR description is given to the reviewers as untrusted context, never to the approval check.
+- Add `labeled` to the workflow's `pull_request` types to start a review when the label is added. The [example workflow](examples/workflow.yml) does, for this label only.
+- Codex support was written from its documentation and has not been run against the real CLI.
 
 ## Providers
 

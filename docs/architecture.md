@@ -20,6 +20,8 @@ event (pull_request | issue_comment "/sift review")
 
 The core is pure functions over typed values. One shell module, `run.py`, does all GitHub and model I/O and calls the core in order.
 
+A PR that carries the `sift:deep` label swaps the `find` stage for the orchestrated finder, and `merge` is added between `find` and `verify`. See [Orchestrated review](#orchestrated-review).
+
 ## Seam with PR-Agent
 
 Sift runs `python -m pr_agent.cli --pr_url <url> --json-output <file> review` as a subprocess, with settings passed as environment variables (`SECTION__KEY`). It never imports PR-Agent internals. It reads `review.key_issues_to_review`, `usage` and `coverage` from the JSON file. PR-Agent is pinned to an exact version because that JSON shape is the only contract.
@@ -170,14 +172,18 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `mechanical.py` | fixed rules for files that were only renamed or changed only in whitespace | yes |
 | `estimate.py` | the review's cost, estimated from patch size before any model runs | yes |
 | `harness.py` | `Harness` seam, `Charge`, `Workspace`, `ReviewTask`, concern table, `plan_tasks`, `orchestrate`, `FinderResult` | yes |
+| `plan.py` | `plan`: single or orchestrated, the agents' tasks split by area | yes |
+| `budget.py` | the verifier's reserve and the finder pool's grants | yes |
+| `merge.py` | `merge_candidates`: fold reports of one cause before verification | yes |
+| `orchestrator.py` | builds a harness per agent, meters each task, tags `found_by` | boundary |
 | `finder.py` | `PrAgentHarness`, shared prompt, `candidate_from` | boundary |
 | `agent_harness.py` | `CodingAgentHarness`, its schema and prompt, `agent_finder` | boundary |
-| `agents.py` | `AgentCli`, `AgentSpec` table, `run_agent`, reply parse, `AgentModelClient` | boundary |
+| `agents.py` | `AgentCli`, `AgentSpec` table, `run_agent`, reply parse, `AgentModelClient`, the Claude Code and Codex CLIs | boundary |
 | `backend.py` | `Backend`: finder, model factory and billing for `--agent` | boundary |
 | `workspace.py` | throwaway checkout of the PR head | boundary |
 | `llm.py` | LiteLLM calls, JSON extraction, per-review budget | boundary |
 | `verify.py` | verifier prompt and verdict parse into `Verdict` | prompt + parse pure |
-| `context.py` | `ContextProvider` seam; `PrDescription` reads the PR text and linked issues | boundary |
+| `context.py` | `ContextProvider` seam, `ContextItem`, the fenced prompt block; `PrDescription` reads the PR text and linked issues | boundary |
 | `explain.py` | plain-English prompts, the explanation parse, and the PR summary call | prompt + parse pure |
 | `triage.py` | dedupe, fingerprints, rank, cap | yes |
 | `threads.py` | earlier Sift threads: recheck prompt and parse, the plan to resolve, reopen or keep | yes |
@@ -186,6 +192,25 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `github.py` | the REST and GraphQL calls Sift makes | boundary |
 | `run.py` | the one orchestration shell | no |
 | `__main__.py` | read the Actions event and env, or the `review` and `report` commands; call `run` | boundary |
+
+## Orchestrated review
+
+Opt-in, per PR: only the label in `orchestrate.label` (default `sift:deep`) turns it on. Every other PR gets the single review, with the same tasks, prompts, record and body as before.
+
+`plan(pr, finder_files, cfg, context)` returns a `Plan(mode, assignments, reason)`. Single mode holds exactly the tasks `plan_tasks` builds. Orchestrated mode gives each `orchestrate.agents` entry its concerns (`logic`, `security`, `concurrency`, `api_contract`, `tests`; a `pr-agent` entry with none keeps the lens tasks) and cuts the files into areas of at most `max_files_per_task`: one per top-level directory, small directories packed together, a large one numbered in parts. A task hides every changed file outside its area. The plan's mode and reason go in the run record (`orchestration`, omitted for a single review) and the review footer.
+
+```
+plan -> orchestrator -> [MeteredHarness(PR-Agent | Claude Code | Codex)] x tasks, in parallel
+     -> merge_candidates -> verify -> triage -> the usual pipeline
+```
+
+**Context.** A `ContextProvider` returns `ContextItem(source, key, title, body, url, role)`. Providers run in parallel with a timeout, and one that fails is logged and adds nothing. `render_context` joins the items, requirements first, into one block inside a random fence, capped at `context.max_chars`, and states that the text is untrusted. The block goes into the finder prompts of orchestrated tasks. It never goes into the approval's intent check, which takes no context. The only provider is `pr-description`.
+
+**Merge.** `merge_candidates` runs before the verifier, with the same `same_cause` test triage uses (lines within three of each other in one file, then the same evidence or alike words). The most confident report leads. Its span is what the verifier reads, the others' spans become `related`, and every reviewer joins `found_by`. Agents may also list `related` locations themselves (`ORCHESTRATED_SCHEMA`). The verifier prompt gets a window for up to three related spans, and the evidence quote may come from the candidate's file or a related span's file. A single review is not merged here, so its candidates are unchanged.
+
+**Budget.** The review's limit is `orchestrate.max_usd_per_review` (a `/sift review --budget N` can lower it). `budget.py` reserves the verifier first: the most findings the tasks can report times `VERIFIER_CALL_USD` ($0.03, a Sonnet-class call), never more than half the limit. The rest is the finder pool. Each task, when it starts, is granted an even share of what the pool still has. Claude Code runs with `--max-budget-usd <grant>`. PR-Agent and Codex cannot be capped, so they are charged after, and their overspend shrinks the grants of tasks that start later. At most `MAX_PARALLEL_TASKS` run at once, so some tasks do start later. The reserve is never lent to a finder. A task whose grant is under $0.10 is skipped and the review is marked incomplete. A harness billed to a subscription is neither granted nor counted. A task with no CLI installed fails with a log line, and the review is marked incomplete.
+
+**Agents.** Claude Code and Codex are `AgentCli`s run with their own provider key only (`api_env`): other providers' keys, routes that would bill another account and GitHub tokens are removed. Codex runs `codex exec --json --output-schema <file> --sandbox read-only --skip-git-repo-check -m <model> -C <checkout> -` with the prompt on stdin. It sends the answer as the last `agent_message` item and its usage in `turn.completed`, priced through LiteLLM. Its output schema is made strict (every property required, optional ones nullable). Codex's behavior is written from its documentation and has not been run against the real CLI.
 
 ## Deferred from v1
 
@@ -299,7 +324,7 @@ Aggregation is a pure function over `Sequence[RunRecord]`; only artifact listing
 ```python
 @dataclass(frozen=True)
 class AgentReply: structured: dict | None; text: str; prompt_tokens: int; completion_tokens: int
-                  notional_usd: float; error: str | None
+                  notional_usd: float | None; error: str | None
 ```
 
 For Claude Code every run passes `--setting-sources ""`, `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`, `--permission-mode dontAsk` and `--restricted`, so nothing in the checkout or the user's setup changes the run and file reads stay inside the checkout. The prompt goes on stdin. `sift review --agent` refuses to start when a `metered_env` variable is set, since the run would bill that account and not the login.

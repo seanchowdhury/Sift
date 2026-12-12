@@ -44,3 +44,8 @@ python3 -m venv <venv>
 ```
 
 Keep `".[dev]"` quoted. In zsh, an unquoted `$dir[dev]` reads as an array index.
+
+## Before a paid benchmark run
+
+1. When a change adds a provider or new models, call PR-Agent once on each new model with an invalid key and `CONFIG__NUM_RETRIES=0`, as the finder does. Any error other than an authentication error is a bug to fix first. A request parameter one model accepts, another can reject, so checking the cheapest model is not enough.
+2. Run each new mapping with `--limit 1` before the full run (a workflow dispatch with `limit` set to 1). The `benchmark:smoke` label runs only `sonnet-opus`. A missing key, an account with no credits or a low rate limit then costs cents instead of a full run.

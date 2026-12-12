@@ -97,7 +97,6 @@ mappings:
       agents:
         - harness: codex
           model: openai/gpt-6.3-astra
-          allow_unconfined_reads: true  # benchmark PRs are known content
           concerns: [logic, security, api_contract]
   # Sift's default orchestrate agents.
   pr-agent+claude-code:

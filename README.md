@@ -123,7 +123,7 @@ Every key is optional. Unknown keys are errors.
 | `orchestrate.label` | `sift:deep` | The PR label that turns on the multi-agent review. Nothing else does. |
 | `orchestrate.max_usd_per_review` | `3.0` | Spend cap for one orchestrated review. The verifier's share is reserved first. |
 | `orchestrate.max_files_per_task` | `25` | Files one task reads. A PR is split into areas, by top-level directory, to fit. |
-| `orchestrate.agents` | `pr-agent`, `claude-code` | Who reviews: `harness` (`pr-agent`, `claude-code`, `codex`), `model` and `concerns` (`logic`, `security`, `concurrency`, `api_contract`, `tests`). Codex needs `openai/<model-id>`, and `allow_unconfined_reads: true` on its entry: its sandbox cannot hide the runner's files or process environment, so a prompt-injected PR could make it quote a key. Sift redacts known secrets from everything it posts, but enable Codex only for PRs whose content you trust. |
+| `orchestrate.agents` | `pr-agent`, `claude-code` | Who reviews: `harness` (`pr-agent`, `claude-code`, `codex`), `model` and `concerns` (`logic`, `security`, `concurrency`, `api_contract`, `tests`). Codex needs `openai/<model-id>`. Sift runs its commands in a sandbox that reads only the checkout and system tools, with no network and an empty environment, so a prompt-injected PR cannot make it read a key (a CI probe, `codex-sandbox.yml`, tests this on Linux). Sift also redacts known secrets from everything it posts. |
 | `context.max_chars` | `8000` | The most outside context an orchestrated finder reads. |
 | `context.providers` | `[pr-description]` | Where that context comes from. |
 
@@ -182,7 +182,7 @@ For a PR that needs more eyes, add the `sift:deep` label. Sift then runs several
 - Orchestrated runs bill API keys, never a login. In the workflow, set `agents: claude-code codex` (whichever you use) so the action installs those CLIs, and pass the keys: `anthropic-api-key` for Claude Code and `openai-api-key` for Codex. Each CLI sees only its own key. A missing CLI fails its task and the review says it is incomplete.
 - The PR description is given to the reviewers as untrusted context, never to the approval check.
 - Add `labeled` to the workflow's `pull_request` types to start a review when the label is added. The [example workflow](examples/workflow.yml) does, for this label only.
-- Codex support was written from its documentation and has not been run against the real CLI.
+- Codex's sandbox is tested against the real CLI without a model (`codex sandbox`). Its review output has not been run against a live model. Git commands fail inside the sandbox because `.git/config` is denied; Codex reads files with `rg`, `grep` and `cat`.
 
 ## Providers
 

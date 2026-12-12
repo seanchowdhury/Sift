@@ -210,13 +210,13 @@ async def test_a_codex_assignment_runs_uncapped_with_only_the_openai_keys_and_is
 
     cfg = parse_config(
         "orchestrate:\n  agents:\n    - harness: codex\n      model: openai/gpt-6.3-astra\n"
-        "      concerns: [concurrency, tests]\n      allow_unconfined_reads: true"
+        "      concerns: [concurrency, tests]"
     )
     result = await find(Mixed(), tmp_path, config=cfg)
 
     ((argv, env),) = seen
     assert "--max-budget-usd" not in argv and argv[argv.index("-m") + 1] == "gpt-6.3-astra"
-    assert set(env) == {"PATH", "OPENAI_API_KEY", "CODEX_API_KEY"}
+    assert set(env) == {"PATH", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"}
     (candidate,) = result.candidates
     assert candidate.found_by == ("codex/concurrency+tests@app",) and candidate.related == (Span("app/api.py", 12, 12),)
     (charge,) = result.charges

@@ -14,7 +14,17 @@ from conftest import sync
 from test_agents import FakeAgent
 
 from sift.agent_harness import ORCHESTRATED_SCHEMA
-from sift.agents import CODEX, AgentReply, Codex, Completed, api_env, parse_codex, strict_schema
+from sift.agents import (
+    CODEX,
+    CODEX_SANDBOX_CONFIG,
+    AgentReply,
+    Codex,
+    Completed,
+    api_env,
+    codex_config_args,
+    parse_codex,
+    strict_schema,
+)
 from sift.llm import token_price_usd
 
 RECORDED = (Path(__file__).parent / "data" / "codex_exec_review.jsonl").read_text()
@@ -72,7 +82,9 @@ async def test_codex_runs_read_only_in_the_checkout_with_the_prompt_on_stdin(tmp
     (call,) = runner.calls
     argv = call["argv"]
     assert argv[:3] == ["codex", "exec", "--json"] and argv[-1] == "-"
-    assert argv[argv.index("--sandbox") + 1] == "read-only" and "--skip-git-repo-check" in argv
+    assert "--sandbox" not in argv and "--skip-git-repo-check" in argv and "--ignore-user-config" in argv
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-c"] == list(CODEX_SANDBOX_CONFIG)
+    assert call["env"]["CODEX_HOME"] != str(Path.home() / ".codex") and "home" in call["env"]["CODEX_HOME"]
     assert argv[argv.index("-m") + 1] == "gpt-6.3-astra" and argv[argv.index("-C") + 1] == str(tmp_path)
     assert call["stdin"] == "be terse\n\nthe prompt" and call["cwd"] == tmp_path
     assert schema_seen["properties"]["issues"]["items"]["additionalProperties"] is False
@@ -103,10 +115,31 @@ async def test_the_env_codex_is_run_with_has_no_github_token_even_if_asked_to_ke
     runner = FakeAgent(Completed(0, RECORDED, ""))
     spec_cli = CODEX.start_api("gpt-6.3-astra", {"OPENAI_API_KEY": "o", "GITHUB_TOKEN": "t"}, runner)
     await spec_cli.explore("p", "s", ORCHESTRATED_SCHEMA, Path("."))
-    assert runner.calls[0]["env"] == {"OPENAI_API_KEY": "o", "CODEX_API_KEY": "o"}
+    assert runner.calls[0]["env"].keys() == {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"}
 
 
 @sync
 async def test_a_missing_codex_binary_is_a_clear_error(tmp_path):
     reply = await Codex("m", {}, FakeAgent(FileNotFoundError("codex"))).explore("p", "s", ORCHESTRATED_SCHEMA, tmp_path)
     assert "codex could not start: its command is not installed" in reply.error
+
+
+def test_the_sandbox_overrides_deny_by_default_and_are_valid_toml():
+    import tomllib
+
+    parsed = tomllib.loads("\n".join(CODEX_SANDBOX_CONFIG))
+    profile = parsed["permissions"]["sift"]
+    assert parsed["default_permissions"] == "sift" and profile["network"] == {"enabled": False}
+    assert profile["filesystem"] == {":minimal": "read", ":workspace_roots": {".": "read", ".git/config": "deny"}}
+    assert parsed["shell_environment_policy"]["inherit"] == "none"
+    assert set(parsed["shell_environment_policy"]["set"]) == {"PATH", "HOME", "LANG"}
+
+
+def test_the_probe_prints_the_same_overrides_sift_runs_with():
+    import subprocess
+    import sys
+
+    out = subprocess.run(
+        [sys.executable, "-m", "sift.agents", "--print-codex-sandbox-args"], capture_output=True, text=True, check=True
+    ).stdout
+    assert out.splitlines() == codex_config_args()

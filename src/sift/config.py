@@ -143,7 +143,6 @@ class AgentConfig:
     harness: str
     model: str | None = None  # a Sift model id; None means the harness's default
     concerns: tuple[str, ...] = ()
-    allow_unconfined_reads: bool = False  # codex only: its sandbox cannot hide the process environment
 
 
 DEFAULT_AGENTS = (
@@ -351,7 +350,7 @@ def _parse_explain(raw: Mapping[str, Any]) -> ExplainConfig:
 def _parse_agent(raw: Any, where: str) -> AgentConfig:
     if not isinstance(raw, dict):
         raise ConfigError(f"`{where}` must be a mapping")
-    unknown = set(raw) - {"harness", "model", "concerns", "allow_unconfined_reads"}
+    unknown = set(raw) - {"harness", "model", "concerns"}
     if unknown:
         raise ConfigError(f"unknown key(s) in `{where}`: {', '.join(sorted(map(str, unknown)))}")
     harness = raw.get("harness")
@@ -363,22 +362,13 @@ def _parse_agent(raw: Any, where: str) -> AgentConfig:
         raise ConfigError(f"`{where}.model` must start with `{prefix}` to run on {harness}")
     if harness == "codex" and model is None:
         raise ConfigError(f"`{where}.model` is required for codex, as `openai/<model-id>`")
-    unconfined = raw.get("allow_unconfined_reads", False)
-    if not isinstance(unconfined, bool):
-        raise ConfigError(f"`{where}.allow_unconfined_reads` must be true or false")
-    if harness == "codex" and not unconfined:
-        raise ConfigError(
-            f"`{where}`: codex can read any file on the runner, including its own API key in the process "
-            "environment, and a prompt-injected PR could make it quote one in a finding. Set "
-            "`allow_unconfined_reads: true` on this agent to accept that, only for PRs whose content you trust"
-        )
     concerns = _strings(raw.get("concerns"), f"{where}.concerns")
     if set(concerns) - set(CONCERN_NAMES):
         raise ConfigError(f"unknown concern in `{where}.concerns`; use: {', '.join(CONCERN_NAMES)}")
     if harness != "pr-agent":
         model = model or ("anthropic/claude-sonnet-5-5" if harness == "claude-code" else None)
         concerns = concerns or DEFAULT_AGENT_CONCERNS
-    return AgentConfig(harness, model, tuple(dict.fromkeys(concerns)), unconfined)
+    return AgentConfig(harness, model, tuple(dict.fromkeys(concerns)))
 
 
 def _parse_orchestrate(raw: Mapping[str, Any]) -> OrchestrateConfig:

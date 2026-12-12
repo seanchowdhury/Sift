@@ -1,0 +1,12 @@
+# Weekly PRs that update Python packages and the GitHub Actions the workflows use.
+# Security fixes come as soon as GitHub knows of them.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

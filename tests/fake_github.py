@@ -28,6 +28,7 @@ class FakeGitHub:
         self.comment_log: list[dict] = []
         self.reactions: dict[int, list[dict]] = {}
         self.reject_approvals = False
+        self.prior_id: int | None = None
         self.reject_dismissals = False
         self.created: list[dict] = []
         self.dismissed: list[tuple[int, str]] = []

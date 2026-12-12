@@ -149,12 +149,15 @@ def _parse(data: Mapping[str, Any]) -> RunRecord:
     unknown = set(usage) - set(ROLES)
     if unknown:
         raise RecordError(f"`usage` in the run record has unknown roles: {', '.join(sorted(unknown))}")
-    return RunRecord(
-        schema_version=SCHEMA_VERSION,
+    fields: dict[str, Any] = {
         **{name: _field(data, name, str) for name in _STRINGS},
         **{name: _field(data, name, (str, type(None))) for name in _OPTIONAL_STRINGS},
         **{name: _field(data, name, int) for name in _INTEGERS},
         **{name: _field(data, name, int) if name in data else 0 for name in _INTEGERS_ADDED_LATER},
+    }
+    return RunRecord(
+        schema_version=SCHEMA_VERSION,
+        **fields,
         trigger=_choice(data, "trigger", TRIGGER_KINDS),
         outcome=_choice(data, "outcome", OUTCOMES),
         rejected=dict(rejected),
@@ -209,7 +212,7 @@ def build_record(
     threads_resolved: int = 0,
     threads_still_open: int = 0,
 ) -> RunRecord:
-    rejections = Counter(v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
+    rejections = Counter[str](v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
     inline = len(triage.inline) if triage else 0
     return RunRecord(
         schema_version=SCHEMA_VERSION,

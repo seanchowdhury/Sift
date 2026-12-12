@@ -48,7 +48,8 @@ class HarnessResult:
 
 
 class Harness(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...
 
     async def review(self, task: ReviewTask) -> HarnessResult: ...
 

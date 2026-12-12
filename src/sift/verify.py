@@ -112,9 +112,10 @@ def parse_verdict(answer: Mapping, file_text: str, guidance: str = "") -> Verdic
     rule = cited_rule(answer, guidance)
     if category is Category.RULE and rule is None:
         return Rejected("unsure", "the finding cites no rule that REVIEW.md contains")
+    raw = answer.get("confidence")
     try:
-        confidence = min(1.0, max(0.0, float(answer.get("confidence"))))
-    except (TypeError, ValueError):
+        confidence = min(1.0, max(0.0, float(raw))) if isinstance(raw, int | float | str) else 0.5
+    except ValueError:
         confidence = 0.5
     return Confirmed(
         severity=severity,

@@ -267,6 +267,7 @@ def find_prior(reviews: Sequence[Mapping], bot_login: str) -> PriorApproval | No
     if not approvals:
         return None
     review, marker = approvals[-1]
+    state: Literal["approved", "stale", "withdrawn"]
     if review["id"] in withdrawn:
         state = "withdrawn"
     else:

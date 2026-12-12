@@ -31,7 +31,7 @@ Each push costs a few cents of model credit and about 2 minutes.
 
 ## Running the tests
 
-The `Tests` workflow runs `ruff check`, `ruff format --check` and `pytest` on every PR. To run them locally, make a
+The `Tests` workflow runs `ruff check`, `ruff format --check`, `mypy` and `pytest` on every PR. To run them locally, make a
 virtualenv outside the repo (the session scratchpad works) and install Sift with its dev tools:
 
 ```bash
@@ -39,6 +39,7 @@ python3 -m venv <venv>
 <venv>/bin/pip install -e ".[dev]"
 <venv>/bin/ruff format .
 <venv>/bin/ruff check .
+<venv>/bin/mypy
 <venv>/bin/pytest -q
 ```
 

@@ -252,6 +252,10 @@ def instructions(task: ReviewTask) -> str:
         parts.insert(0, NOISE_RULES)
     if task.guidance:
         parts.append(task.guidance)
+    if task.area:
+        parts.append(f"Review only the changed files in this area of the PR: {task.area}.")
+    if task.context:
+        parts.append(task.context)
     return "\n\n".join(parts)
 
 

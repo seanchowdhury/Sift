@@ -37,10 +37,14 @@ class ReviewTask:
     guidance: str
     timeout_s: float
     hidden: tuple[str, ...] = ()
+    area: str = ""  # an orchestrated task's slice of the PR, such as `src`; empty reviews every file
+    context: str = ""  # the fenced, untrusted outside context block, or empty
+    budget_usd: float | None = None  # the spend the task may use, set only when the harness can be capped
 
     @property
     def name(self) -> str:
-        return "+".join(c.name for c in self.concerns)
+        names = "+".join(c.name for c in self.concerns)
+        return f"{names}@{self.area}" if self.area else names
 
 
 @dataclass(frozen=True)
@@ -130,6 +134,12 @@ CONCERNS = {
             "left inconsistent with a changed signature, changed return types or error semantics.",
         ),
         Concern(
+            "tests",
+            "Focus only on tests: changed behavior this PR leaves untested, tests it changes that no longer "
+            "check what their name says, assertions that cannot fail, and mocks that hide the code under test. "
+            "Report a missing test only when the untested path is where a bug would likely be.",
+        ),
+        Concern(
             "rules",
             "Check the changed code only against the team's rules in REVIEW.md below. Report a finding "
             "only where code this PR adds or changes breaks a specific rule. Start each issue's content "
@@ -155,13 +165,17 @@ def lens_groups(level: str, lenses: tuple[str, ...]) -> list[tuple[str, ...]]:
     return [g for g in groups if g]
 
 
+def guidance_text(config: SiftConfig) -> str:
+    return (
+        "Repository review guidance (from REVIEW.md on the base branch):\n" + config.guidance if config.guidance else ""
+    )
+
+
 def plan_tasks(config: SiftConfig, hidden: tuple[str, ...] = (), timeout_s: float = TASK_TIMEOUT_S) -> list[ReviewTask]:
     """The lens tasks, plus one task that checks REVIEW.md's rules when the base branch has one.
 
     `hidden` are changed files the finder must not read: ignored, generated and mechanical ones."""
-    guidance = (
-        "Repository review guidance (from REVIEW.md on the base branch):\n" + config.guidance if config.guidance else ""
-    )
+    guidance = guidance_text(config)
     groups = [
         tuple(CONCERNS[lens] for lens in group) for group in lens_groups(config.review.level, config.review.lenses)
     ]

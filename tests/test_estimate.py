@@ -72,3 +72,27 @@ def test_the_plain_english_layers_are_priced_only_when_they_are_on():
     assert (
         cost(files, off) < cost(files, parse_config("explain:\n  summary: false\n")) < cost(files, parse_config(None))
     )
+
+
+def priced_tokens(finder: str, verifier: str) -> list[tuple[str, int, int]]:
+    calls: list[tuple[str, int, int]] = []
+    config = parse_config(f"roles:\n  finder: {finder}\n  verifier: {verifier}\n  summarizer: {verifier}\n")
+    estimate([make_file("a.ts", patch(400))], config, tokens_price(calls))
+    return calls
+
+
+def test_openai_and_gemini_tokenizers_count_fewer_prompt_tokens_than_claude():
+    claude, gpt, gemini = (priced_tokens(f"{p}/a", f"{p}/b") for p in ("anthropic", "openai", "gemini"))
+    for role in range(3):
+        assert claude[role][1] > gemini[role][1] > gpt[role][1]
+
+
+def test_each_provider_finder_writes_its_own_amount():
+    gpt, claude, gemini = (priced_tokens(f"{p}/a", "anthropic/b")[0][2] for p in ("openai", "anthropic", "gemini"))
+    assert gpt < claude < gemini
+
+
+def test_an_unknown_provider_is_estimated_like_claude():
+    assert priced_tokens("acme/a", "acme/b") == [
+        (m.replace("anthropic", "acme"), i, o) for m, i, o in priced_tokens("anthropic/a", "anthropic/b")
+    ]

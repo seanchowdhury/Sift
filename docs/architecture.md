@@ -22,7 +22,7 @@ The core is pure functions over typed values. One shell module, `run.py`, does a
 
 Sift runs `python -m pr_agent.cli --pr_url <url> --json-output <file> review` as a subprocess, with settings passed as environment variables (`SECTION__KEY`). It never imports PR-Agent internals. It reads `review.key_issues_to_review`, `usage` and `coverage` from the JSON file. PR-Agent is pinned to an exact version because that JSON shape is the only contract.
 
-Reviewers sit behind a small seam in `harness.py`. `plan_tasks(config, pr_url)` turns the config into `ReviewTask`s: one per lens group (by `review.level`), plus a `rules` task when the base branch has a REVIEW.md. A task holds its `Concern`s (name and instructions, from the `CONCERNS` table), the REVIEW.md guidance and a timeout. A `Harness` runs one task and returns a `HarnessResult` (candidates, whether it completed, whether any chunk failed, unreviewed files, tokens). `orchestrate(tasks, harness)` runs the tasks in parallel and folds the results into the frozen `FinderResult` that `run` reads. `Candidate.lens` is the task name. `PrAgentHarness` in `finder.py` is the only harness today: one task is one PR-Agent subprocess.
+Reviewers sit behind a small seam in `harness.py`. `plan_tasks(config, pr_url)` turns the config into `ReviewTask`s: one per lens group (by `review.level`), plus a `rules` task when the base branch has a REVIEW.md. A task holds its `Concern`s (name and instructions, from the `CONCERNS` table), the REVIEW.md guidance and a timeout. A `Harness` runs one task and returns a `HarnessResult` (candidates, whether it completed, whether any chunk failed, unreviewed files, tokens). `orchestrate(tasks, harness)` runs the tasks in parallel and folds the results into the frozen `FinderResult` that `run` reads. `Candidate.lens` is the task name. `finder.py` holds two harnesses: `PrAgentHarness`, where one task is one PR-Agent subprocess, and `CodingAgentHarness` (see Local use with a coding agent). A `HarnessResult` may carry the pass's `usd` and `model`; when `usd` is None, `run` prices the tokens with LiteLLM.
 
 ```python
 @dataclass(frozen=True)
@@ -157,7 +157,9 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `globs.py` | gitignore-style matching | yes |
 | `scope.py` | skip decision and reviewable files | yes |
 | `harness.py` | `Harness` seam, `ReviewTask`, concern table, `plan_tasks`, `orchestrate`, `FinderResult` | yes |
-| `finder.py` | `PrAgentHarness`: PR-Agent subprocess, env, JSON parse into `Candidate` | boundary |
+| `finder.py` | `PrAgentHarness` and `CodingAgentHarness`, JSON parse into `Candidate` | boundary |
+| `agents.py` | coding agent CLI table, argv, env, reply parse, `AgentModelClient` | boundary |
+| `workspace.py` | throwaway checkout of the PR head | boundary |
 | `llm.py` | LiteLLM calls, JSON extraction, per-review budget | boundary |
 | `verify.py` | verifier prompt and verdict parse into `Verdict` | prompt + parse pure |
 | `triage.py` | dedupe, fingerprints, rank, cap | yes |
@@ -166,7 +168,7 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `render.py` | review body, inline comments, check run text | yes |
 | `github.py` | the REST and GraphQL calls Sift makes | boundary |
 | `run.py` | the one orchestration shell | no |
-| `__main__.py` | read the Actions event and env, call `run` | boundary |
+| `__main__.py` | read the Actions event and env, or the `review` and `report` commands; call `run` | boundary |
 
 ## Deferred from v1
 
@@ -249,11 +251,12 @@ class RunRecord:                          # schema_version 1, serialized with to
     dry_run: bool
     threads_resolved: int = 0             # earlier threads Sift resolved as fixed (0 on a dry run)
     threads_still_open: int = 0           # earlier findings still counting for approval
+    billing: Literal["api", "subscription"] = "api"
 ```
 
-Records written before the two thread counts existed still parse, with both counts 0.
+Records written before the two thread counts existed still parse, with both counts 0. Records written before `billing` existed parse as `api`.
 
-`Budget` owns the accounting: each charge names its role, model, tokens and cost, so the limit and the record read one ledger. `run` returns the record in `RunResult`; it is built by a pure function from the run's values.
+`Budget` owns the accounting: each charge names its role, model, tokens and cost, so the limit and the record read one ledger. `Budget(None)` records every charge and never raises `BudgetExceeded`; `run` uses it when `Settings.billing` is `subscription`. `run` returns the record in `RunResult`; it is built by a pure function from the run's values.
 
 `__main__` writes the record to `SIFT_RECORD_PATH` (default `$RUNNER_TEMP/sift-run.json`) and appends a short markdown table to `$GITHUB_STEP_SUMMARY`. A crash still writes an `error` record before the exit code. The action uploads the file as the artifact `sift-run-<pr>-<run id>-<attempt>`, kept for `record-retention-days` (default 90).
 
@@ -267,6 +270,27 @@ Records written before the two thread counts existed still parse, with both coun
 - One row per PR: runs, findings posted, cost, last approval action.
 
 Aggregation is a pure function over `Sequence[RunRecord]`; only artifact listing and download touch the network. `examples/report-workflow.yml` runs it weekly and writes the report to the job summary.
+
+## Local use with a coding agent
+
+`sift review PR_URL --agent claude-code` reviews a PR from a developer's machine with no API key and no Action. It prints the review and posts nothing unless `--post` is given. The GitHub token is `GITHUB_TOKEN`, or else `gh auth token`.
+
+`agents.py` holds one `AgentCli` per agent in `AGENTS`. An entry builds the argv for an exploring run (read-only file tools and a JSON schema) and for a no-tools completion, strips `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY` and `GEMINI_API_KEY` from the env so the run bills the agent's login and cannot reach GitHub, parses the CLI's reply into an `AgentReply`, and maps a Sift model id to one of its models (`anthropic/claude-x` becomes `claude-x`; any other id becomes the agent's default for the role). Codex CLI or Gemini CLI would be one more entry.
+
+```python
+@dataclass(frozen=True)
+class AgentReply: structured: dict | None; text: str; prompt_tokens: int; completion_tokens: int
+                  notional_usd: float; error: str | None
+```
+
+For Claude Code every run passes `--setting-sources ""`, `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`, `--permission-mode dontAsk` and `--restricted`, so nothing in the checkout or the user's setup changes the run and file reads stay inside the checkout. The prompt goes on stdin.
+
+The local runner passes `run` a different `find` and `model_factory`; the pipeline is unchanged.
+
+- `agent_finder` fetches the PR head (`git init`, `git fetch --depth 1` of the head sha) into a temp dir. The token reaches git only through `GIT_CONFIG_*` env vars. It runs one `CodingAgentHarness` pass per `ReviewTask` there, then deletes the checkout. The prompt holds the noise rules, the task's concerns, REVIEW.md guidance and `compare_diff(base, head)`. The answer schema reuses PR-Agent's issue fields, so `parse_candidates` reads it unchanged.
+- `AgentModelClient` answers each verifier and summarizer call with one no-tools completion. `verify` and the thread recheck already bound concurrency with `MAX_CONCURRENCY`.
+
+The agent reports a list-price cost per run (`total_cost_usd`). The login pays a subscription, so the run's `billing` is `subscription`, the budget is not enforced, and every printed cost says "API-equivalent, billed to your Claude Code login, not capped". A local run writes its record to `SIFT_RECORD_PATH`, or else `~/.cache/sift/`.
 
 ## Benchmark (`benchmark/`)
 

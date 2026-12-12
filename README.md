@@ -64,6 +64,15 @@ sift review https://github.com/OWNER/REPO/pull/123
 
 `sift review` prints the review, the inline comments, the approval decision, the check result and what the run cost. It posts nothing unless you add `--post`. It still calls the models, so it costs money. It uses `GITHUB_TOKEN` when set, otherwise the token of your `gh` login.
 
+### With your Claude Code login instead of API keys
+
+```
+gh auth login                  # once
+sift review https://github.com/OWNER/REPO/pull/123 --agent claude-code
+```
+
+`--agent claude-code` runs `claude -p` headless for every role. The finder explores a temporary checkout of the PR head with read-only file tools. The verifier and summarizer are plain completions. No API key is used: Claude Code bills your login, and Sift removes `ANTHROPIC_API_KEY` and your GitHub tokens from its environment. Models named `anthropic/...` in `.sift.yml` run as is; any other model becomes Claude Code's default for that role. The cost line shows the API-equivalent price that Claude Code reports. Your subscription pays instead, so `budget.max_usd_per_review` is not enforced.
+
 ## Usage tracking
 
 Every run writes a small JSON record: the outcome, the finding counts, the approval decision, the check result, and the calls, tokens and cost for each role. The action uploads it as the artifact `sift-run-<PR>-<run id>-<attempt>` and keeps it for 90 days. Set `record-retention-days` to change that. The run's summary page shows the same numbers as a table.

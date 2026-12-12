@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import tempfile
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
-from sift.llm import Budget, extract_json
+from sift.llm import Budget, extract_json, token_price_usd
 from sift.usage import Role
 
 log = logging.getLogger("sift")
@@ -33,7 +34,7 @@ class AgentReply:
     text: str
     prompt_tokens: int
     completion_tokens: int
-    notional_usd: float
+    notional_usd: float | None  # None when the model has no known price
     error: str | None
 
 
@@ -272,10 +273,123 @@ CLAUDE_CODE = AgentSpec(
     ),
 )
 
-AGENTS: Mapping[str, AgentSpec] = {spec.name: spec for spec in (CLAUDE_CODE,)}
-HARNESS_SPECS: Mapping[str, AgentSpec] = {
-    spec.name: spec for spec in (CLAUDE_CODE,)
-}  # what an orchestrated review runs
+
+def strict_schema(node: Any) -> Any:
+    """A JSON schema in the strict form OpenAI structured outputs need: every property required, an optional one
+    made nullable, no extra properties, and no numeric bounds."""
+    if isinstance(node, list):
+        return [strict_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: strict_schema(v) for k, v in node.items() if k not in ("minimum", "maximum")}
+    properties = out.get("properties")
+    if out.get("type") == "object" and isinstance(properties, dict):
+        optional = set(properties) - set(out.get("required", ()))
+        for name in optional:
+            kind = properties[name].get("type")
+            properties[name] = {
+                **properties[name],
+                "type": [*kind, "null"] if isinstance(kind, list) else [kind, "null"],
+            }
+        out["required"] = list(properties)
+        out["additionalProperties"] = False
+    return out
+
+
+def parse_codex(stdout: str, price_model: str) -> AgentReply:
+    """Read `codex exec --json`: one JSON event per line. The answer is the text of the last `agent_message`
+    item, and the tokens are the sum of the `turn.completed` usage. Tokens are priced as all uncached input,
+    which over-counts a cached prefix, so the cost is an upper bound."""
+    text, error, prompt_tokens, completion_tokens, turns = "", None, 0, 0, 0
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        item = event.get("item")
+        if kind == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
+            raw = item.get("text")
+            text = raw if isinstance(raw, str) else text
+        elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
+            usage = event["usage"]
+            prompt_tokens += _count(usage.get("input_tokens"))
+            completion_tokens += _count(usage.get("output_tokens"))
+            turns += 1
+        elif kind in ("turn.failed", "error"):
+            detail = event.get("error") if isinstance(event.get("error"), dict) else event
+            message = detail.get("message") if isinstance(detail, dict) else None
+            error = f"codex reported an error: {message if isinstance(message, str) else kind}"
+    structured: dict | None = None
+    if error is None:
+        try:
+            structured = extract_json(text)
+        except ValueError:
+            error = "codex's final message was not a JSON object" if text else "codex gave no final message"
+    usd = token_price_usd(price_model, prompt_tokens, completion_tokens) if turns else 0.0
+    return AgentReply(structured, text, prompt_tokens, completion_tokens, usd, error)
+
+
+@dataclass(frozen=True)
+class Codex:
+    """`codex exec` on one model, billed to an OpenAI API key. It reviews only: it has no completion mode."""
+
+    model: str  # Codex's own model id
+    base_env: Mapping[str, str]
+    runner: AgentRunner = subprocess_agent
+    name: str = "codex"
+    strip: tuple[str, ...] = GITHUB_TOKENS
+
+    async def explore(
+        self, prompt: str, system: str, schema: str, cwd: Path, max_usd: float | None = None
+    ) -> AgentReply:
+        with tempfile.TemporaryDirectory(prefix="sift-codex-") as tmp:
+            schema_path = Path(tmp) / "schema.json"
+            await asyncio.to_thread(schema_path.write_text, json.dumps(strict_schema(json.loads(schema))))
+            argv = [
+                "codex",
+                "exec",
+                "--json",
+                "--output-schema",
+                str(schema_path),
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "-m",
+                self.model,
+                "-C",
+                str(cwd),
+                "-",
+            ]
+            return await run_agent(
+                self.name,
+                argv,
+                env=self.base_env,
+                cwd=cwd,
+                prompt=f"{system}\n\n{prompt}",
+                timeout_s=None,
+                runner=self.runner,
+                parse=lambda out: parse_codex(out, f"openai/{self.model}"),
+                strip=self.strip,
+            )
+
+    async def complete(self, prompt: str, system: str) -> AgentReply:
+        return _failed("codex only reviews a checkout; it cannot answer a prompt alone")
+
+
+CODEX = AgentSpec(
+    name="codex",
+    native_prefix="openai/",
+    defaults={"finder": "", "verifier": "", "summarizer": ""},  # the config requires a model, so none is chosen here
+    start=lambda model, env, runner: Codex(model, env, runner, strip=STRIPPED_ENV),
+    api_keys=("OPENAI_API_KEY", "CODEX_API_KEY"),
+    start_api=lambda model, env, runner: Codex(model, api_env(env, ("OPENAI_API_KEY", "CODEX_API_KEY")), runner),
+)
+
+AGENTS: Mapping[str, AgentSpec] = {spec.name: spec for spec in (CLAUDE_CODE,)}  # what `--agent` can run on a login
+HARNESS_SPECS: Mapping[str, AgentSpec] = {spec.name: spec for spec in (CLAUDE_CODE, CODEX)}  # what a review runs
 
 
 class AgentError(RuntimeError):

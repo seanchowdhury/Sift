@@ -194,3 +194,30 @@ async def test_a_subscription_harness_is_never_metered_or_skipped():
     harness = MeteredHarness(Inner(), pool, asyncio.Semaphore(1), capped=True)
     result = await harness.review(ReviewTask((), "", 1.0), PR, None)
     assert result.completed and not result.skipped and pool.spent_usd == 0.0
+
+
+@sync
+async def test_a_codex_assignment_runs_uncapped_with_only_the_openai_keys_and_is_charged_after(tmp_path):
+    codex_run = (Path(__file__).parent / "data" / "codex_exec_review.jsonl").read_text()
+    seen = []
+
+    class Mixed(Fakes):
+        async def agent_runner(self, argv, env, cwd, stdin, timeout_s):
+            if argv[0] != "codex":
+                return await super().agent_runner(argv, env, cwd, stdin, timeout_s)
+            seen.append((argv, dict(env)))
+            return Completed(0, codex_run, "")
+
+    cfg = parse_config(
+        "orchestrate:\n  agents:\n    - harness: codex\n      model: openai/gpt-6.3-astra\n"
+        "      concerns: [concurrency, tests]"
+    )
+    result = await find(Mixed(), tmp_path, config=cfg)
+
+    ((argv, env),) = seen
+    assert "--max-budget-usd" not in argv and argv[argv.index("-m") + 1] == "gpt-6.3-astra"
+    assert set(env) == {"PATH", "OPENAI_API_KEY"}
+    (candidate,) = result.candidates
+    assert candidate.found_by == ("codex/concurrency+tests@app",) and candidate.related == (Span("app/api.py", 12, 12),)
+    (charge,) = result.charges
+    assert (charge.harness, charge.billing, charge.prompt_tokens) == ("codex", "api", 24763) and charge.usd

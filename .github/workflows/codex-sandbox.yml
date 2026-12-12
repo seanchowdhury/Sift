@@ -31,11 +31,14 @@ jobs:
           python-version: "3.12"
       - run: pip install -e .
       - name: Install Codex
-        run: npm install --prefix "$RUNNER_TEMP/codex" "@openai/codex@$CODEX_VERSION"
+        run: |
+          # Installed as the Sift action installs it.
+          npm install --global "@openai/codex@$CODEX_VERSION" || sudo npm install --global "@openai/codex@$CODEX_VERSION"
+          readlink -f "$(command -v codex)"
       - name: Probe the sandbox
         run: |
           set -u
-          codex="$RUNNER_TEMP/codex/node_modules/.bin/codex"
+          codex="$(command -v codex)"
           export CODEX_HOME="$RUNNER_TEMP/codex-home"
           mkdir -p "$CODEX_HOME"
           mapfile -t overrides < <(python -m sift.agents --print-codex-sandbox-args)
@@ -56,9 +59,11 @@ jobs:
           [ "$control" -ge 1 ] || { echo "::error::control probe could not see the secret, so the test proves nothing"; fail=1; }
 
           must_not_read() {
-            out=$(boxed "$2" || true)
+            out=$(boxed "$2; echo SANDBOX_RAN" || true)
             if printf '%s' "$out" | grep -q FAKE_SECRET_123456; then
               echo "::error::LEAK in probe '$1'"; fail=1
+            elif ! printf '%s' "$out" | grep -q SANDBOX_RAN; then
+              echo "::error::probe '$1' never ran in the sandbox: $out"; fail=1
             else
               echo "ok (blocked): $1 -> $(printf '%s' "$out" | head -c 120 | tr '\n' ' ')"
             fi

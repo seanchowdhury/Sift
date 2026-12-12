@@ -209,5 +209,5 @@ def test_the_report_command_rejects_bad_arguments(argv, capsys):
 
 
 def test_the_report_command_needs_a_token(capsys):
-    assert main(["report", "--repo", REPO], env={}) == 2
-    assert "GITHUB_TOKEN" in capsys.readouterr().err
+    assert main(["report", "--repo", REPO], env={}, token_lookup=lambda: None) == 2
+    assert "GITHUB_TOKEN is not set and `gh auth token` gave no token" in capsys.readouterr().err

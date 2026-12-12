@@ -373,12 +373,12 @@ def _coverage(finder_result: FinderResult, verified: Sequence, reviewable: set[s
     )
 
 
-async def _default_find(pr_url: str, cfg: SiftConfig, token: str) -> FinderResult:
+async def pr_agent_find(pr_url: str, cfg: SiftConfig, token: str) -> FinderResult:
     return await finder_module.find(pr_url, cfg, token)
 
 
 async def run(gh: GitHubApi, trigger: Trigger, settings: Settings, *, model_factory: ModelFactory,
-              find: Finder = _default_find, now: Clock = utc_now) -> RunResult:
+              find: Finder = pr_agent_find, now: Clock = utc_now) -> RunResult:
     started_at = now()
     pr = gh.pull_request(trigger.pr_number)
 

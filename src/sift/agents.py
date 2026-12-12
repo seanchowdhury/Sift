@@ -332,6 +332,25 @@ def parse_codex(stdout: str, price_model: str) -> AgentReply:
     return AgentReply(structured, text, prompt_tokens, completion_tokens, usd, error)
 
 
+CODEX_PROFILE = "sift"
+# Passed to Codex as `-c` overrides, so no config file is read. The profile lets commands the model runs read
+# only the system files a tool needs (`:minimal`) and the checkout, with no network. Everything else is denied:
+# $HOME, other users, and /proc/<pid>/environ of Sift and Codex, which hold the API keys. `.git/config` is
+# denied too because a checkout can keep a token there. The tool environment is emptied down to three variables.
+# `.github/workflows/codex-sandbox.yml` runs these same strings through `codex sandbox`, so a change here is tested.
+CODEX_SANDBOX_CONFIG: tuple[str, ...] = (
+    f'default_permissions="{CODEX_PROFILE}"',
+    f'permissions.{CODEX_PROFILE}.filesystem={{":minimal"="read",":workspace_roots"={{"."="read",".git/config"="deny"}}}}',
+    f"permissions.{CODEX_PROFILE}.network.enabled=false",
+    'shell_environment_policy.inherit="none"',
+    'shell_environment_policy.set={PATH="/usr/local/bin:/usr/bin:/bin",HOME="/nonexistent",LANG="C.UTF-8"}',
+)
+
+
+def codex_config_args() -> list[str]:
+    return [arg for override in CODEX_SANDBOX_CONFIG for arg in ("-c", override)]
+
+
 @dataclass(frozen=True)
 class Codex:
     """`codex exec` on one model, billed to an OpenAI API key. It reviews only: it has no completion mode."""
@@ -347,6 +366,7 @@ class Codex:
     ) -> AgentReply:
         with tempfile.TemporaryDirectory(prefix="sift-codex-") as tmp:
             schema_path = Path(tmp) / "schema.json"
+            await asyncio.to_thread((Path(tmp) / "home").mkdir)
             await asyncio.to_thread(schema_path.write_text, json.dumps(strict_schema(json.loads(schema))))
             argv = [
                 "codex",
@@ -354,9 +374,9 @@ class Codex:
                 "--json",
                 "--output-schema",
                 str(schema_path),
-                "--sandbox",
-                "read-only",
+                "--ignore-user-config",
                 "--skip-git-repo-check",
+                *codex_config_args(),
                 "-m",
                 self.model,
                 "-C",
@@ -366,7 +386,7 @@ class Codex:
             return await run_agent(
                 self.name,
                 argv,
-                env=self.base_env,
+                env={**self.base_env, "CODEX_HOME": str(Path(tmp) / "home")},
                 cwd=cwd,
                 prompt=f"{system}\n\n{prompt}",
                 timeout_s=None,
@@ -432,3 +452,11 @@ class AgentModelClient:
         if reply.error:
             raise AgentError(reply.error)
         return extract_json(reply.text)
+
+
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] != ["--print-codex-sandbox-args"]:
+        raise SystemExit("usage: python -m sift.agents --print-codex-sandbox-args")
+    print("\n".join(codex_config_args()))

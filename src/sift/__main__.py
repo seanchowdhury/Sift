@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -24,6 +25,7 @@ from sift.usage import RunRecord, error_record, render_summary
 
 PR_EVENT_ACTIONS = frozenset({"opened", "synchronize", "ready_for_review", "reopened"})
 COMMAND = re.compile(r"^\s*/sift review(\s|$)")
+BUDGET_FLAG = re.compile(r"--budget\b(?:=|\s+)?\$?(?P<usd>\S*)")
 REPOSITORY = re.compile(r"^[\w.-]+/[\w.-]+$")
 PR_URL = re.compile(r"^https?://[^/]+/(?P<repo>[^/]+/[^/]+)/pull/(?P<number>\d+)")
 DEFAULT_BOT_LOGIN = "github-actions[bot]"
@@ -43,10 +45,26 @@ def parse_event(name: str, payload: Mapping) -> Trigger | Ignored:
         issue, comment = payload.get("issue") or {}, payload.get("comment") or {}
         if payload.get("action") != "created" or "pull_request" not in issue:
             return Ignored("not a new comment on a pull request")
-        if not COMMAND.match(comment.get("body") or ""):
+        body = comment.get("body") or ""
+        if not COMMAND.match(body):
             return Ignored("the comment is not a `/sift review` command")
-        return Trigger(pr_number=issue["number"], manual=True, actor=(comment.get("user") or {}).get("login"))
+        flag = BUDGET_FLAG.search(body.strip().splitlines()[0])
+        budget = usd(flag["usd"]) if flag else None
+        if flag and budget is None:
+            return Ignored(f"`--budget {flag['usd']}` is not a positive dollar amount, such as `--budget 4`")
+        return Trigger(
+            pr_number=issue["number"], manual=True, actor=(comment.get("user") or {}).get("login"), budget_usd=budget
+        )
     return Ignored(f"event {name!r} is not handled")
+
+
+def usd(text: str) -> float | None:
+    """A positive dollar amount, or None."""
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def format_dry_run(result: RunResult) -> str:
@@ -100,6 +118,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sift", description="Low-noise pull request review.")
     parser.add_argument("--pr-url", help="review this PR (local use); without it, read the GitHub Actions event")
     parser.add_argument("--dry-run", action="store_true", help="print the review and approval decision, post nothing")
+    parser.add_argument(
+        "--budget", type=budget_usd, help="spend up to this many dollars on this review, up to budget.max_override_usd"
+    )
     parser.add_argument("--version", action="version", version=f"sift {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="{report}")
     report = commands.add_parser(
@@ -117,6 +138,13 @@ def repository_name(value: str) -> str:
     if not REPOSITORY.match(value):
         raise argparse.ArgumentTypeError(f"{value!r} is not owner/name")
     return value
+
+
+def budget_usd(value: str) -> float:
+    parsed = usd(value.removeprefix("$"))
+    if parsed is None:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a positive dollar amount")
+    return parsed
 
 
 def positive_int(value: str) -> int:
@@ -154,7 +182,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         if not match:
             print(f"sift: {args.pr_url!r} is not a pull request URL", file=sys.stderr)
             return 2
-        repository, trigger = match["repo"], Trigger(pr_number=int(match["number"]), manual=True)
+        repository = match["repo"]
+        trigger = Trigger(pr_number=int(match["number"]), manual=True, budget_usd=args.budget)
     else:
         name, path = env.get("GITHUB_EVENT_NAME"), env.get("GITHUB_EVENT_PATH")
         repository = env.get("GITHUB_REPOSITORY")

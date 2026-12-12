@@ -83,8 +83,8 @@ def extract_json(text: str) -> dict:
     raise ValueError("the model reply had no JSON object")
 
 
-def finder_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Price PR-Agent's token usage, which its JSON reports without a cost."""
+def token_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    """Price a token count: PR-Agent's usage, which its JSON reports without a cost, or an estimate."""
     import litellm
 
     try:
@@ -93,7 +93,7 @@ def finder_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> f
         )
         return float(prompt + completion)
     except Exception:
-        log.warning("no price known for %s; the finder cost is not counted", model)
+        log.warning("no price known for %s; its tokens are not counted", model)
         return 0.0
 
 

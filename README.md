@@ -54,6 +54,10 @@ Sift reads both files from the PR's base branch. A PR cannot change the rules th
 
 Comment `/sift review` on a PR to run a review now. It works on drafts and on PRs from skipped authors. Only users with write, maintain or admin permission can use it. Fork PRs are never reviewed.
 
+Before the finder starts, Sift estimates what the review will cost from the size of the diff. When the estimate is over `budget.max_usd_per_review`, Sift posts one comment with the estimate instead of reviewing, and edits that comment on later pushes. Someone with write access can then comment `/sift review --budget 4` to allow up to $4 for that one run, never more than `budget.max_override_usd`.
+
+The finder never reads files that match `scope.ignore` or the built-in ignore list (lockfiles, generated and vendored code), files that were only renamed, or files whose every hunk changes only whitespace. Whitespace means blank lines, trailing whitespace, and indentation in languages where indentation has no meaning. In Python, YAML and any language Sift does not list, indentation counts as a real change. No model decides what counts as cleanup.
+
 ## Run it locally
 
 ```
@@ -99,7 +103,8 @@ Every key is optional. Unknown keys are errors.
 | `approval.allowed_authors` | `[]` | If set, only these authors can be approved. |
 | `approval.required_labels` | `[]` | If set, the PR needs all of them. |
 | `approval.reuse` | `diff <= same_intent AND review = pass` | When an earlier approval survives a push. |
-| `budget.max_usd_per_review` | `1.0` | Spend cap for one review, finder included. |
+| `budget.max_usd_per_review` | `1.0` | Spend cap for one review, finder included. Sift estimates the cost first and does not start a review over it. |
+| `budget.max_override_usd` | `10.0` | The most a `/sift review --budget N` comment can allow for one run. |
 | `check.fail_on` | `blocker` | The check fails at this severity or above. `never` disables failing. |
 
 Lockfiles, build output, minified files and generated code are always ignored. Workflows, `.github/actions`, `CODEOWNERS`, `.sift.yml`, `REVIEW.md` and `.pr_agent.toml` are always protected from approval.

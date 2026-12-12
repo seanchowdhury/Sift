@@ -65,6 +65,10 @@ budget:
   # Hard cap on model spend for one review, finder included. When it runs out the review is
   # marked incomplete and cannot approve.
   max_usd_per_review: 1.0
+  # Sift estimates a review's cost before it starts. Over the cap, it posts a comment instead of
+  # reviewing, and someone with write access can comment `/sift review --budget 4` to allow more
+  # for that one run. This is the most such a comment can allow.
+  max_override_usd: 10.0
 
 check:
   # The `sift` check fails when a finding at this severity or above survived. Use `never` to never fail.

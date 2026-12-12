@@ -155,7 +155,9 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `domain.py` | types above | yes |
 | `config.py` | parse `.sift.yml` into frozen config; reject unknown keys | yes |
 | `globs.py` | gitignore-style matching | yes |
-| `scope.py` | skip decision and reviewable files | yes |
+| `scope.py` | skip decision, reviewable files, and the files the finder may read | yes |
+| `mechanical.py` | fixed rules for files that were only renamed or changed only in whitespace | yes |
+| `estimate.py` | the review's cost, estimated from patch size before any model runs | yes |
 | `harness.py` | `Harness` seam, `ReviewTask`, concern table, `plan_tasks`, `orchestrate`, `FinderResult` | yes |
 | `finder.py` | `PrAgentHarness`: PR-Agent subprocess, env, JSON parse into `Candidate` | boundary |
 | `llm.py` | LiteLLM calls, JSON extraction, per-review budget | boundary |

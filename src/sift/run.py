@@ -31,15 +31,18 @@ from sift.approval import (
 )
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
 from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triage, Verified
+from sift.estimate import estimate
 from sift.github import GitHubError
 from sift.harness import FinderResult
-from sift.llm import Budget, BudgetExceeded, ModelClient, finder_cost_usd
+from sift.llm import Budget, BudgetExceeded, ModelClient, token_cost_usd
 from sift.render import (
+    OVER_BUDGET_MARKER,
     CheckConclusion,
     CheckOutput,
     RenderedReview,
     check_output,
     one_line,
+    over_budget_comment,
     patch_lines,
     render_review,
 )
@@ -69,7 +72,7 @@ log = logging.getLogger("sift")
 CHECK_NAME = "sift"
 WRITE_ROLES = frozenset({"admin", "maintain", "write"})
 
-Finder = Callable[[str, SiftConfig, str], Awaitable[FinderResult]]
+Finder = Callable[[str, SiftConfig, str, tuple[str, ...]], Awaitable[FinderResult]]
 ModelFactory = Callable[[Budget], ModelClient]
 Clock = Callable[[], datetime]
 
@@ -82,6 +85,9 @@ class GitHubApi(Protocol):
     def reviews(self, number: int) -> list[dict]: ...
     def review_comments(self, number: int) -> list[dict]: ...
     def comment_reactions(self, comment_id: int) -> list[dict]: ...
+    def issue_comments(self, number: int) -> list[dict]: ...
+    def create_issue_comment(self, number: int, body: str) -> None: ...
+    def update_issue_comment(self, comment_id: int, body: str) -> None: ...
     def review_threads(self, number: int) -> list[dict]: ...
     def resolve_thread(self, thread_id: str) -> None: ...
     def unresolve_thread(self, thread_id: str) -> None: ...
@@ -96,9 +102,12 @@ class GitHubApi(Protocol):
 
 @dataclass(frozen=True)
 class Trigger:
+    """`budget_usd` is what a `/sift review --budget N` asked for. Only a manual run carries one."""
+
     pr_number: int
     manual: bool
     actor: str | None = None
+    budget_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +127,7 @@ class Findings:
     plan: ThreadPlan = ThreadPlan()
     resolved: tuple[EarlierThread, ...] = ()
     pr_url: str = ""
+    mechanical: int = 0
 
     @property
     def threads_resolved(self) -> int:
@@ -361,6 +371,36 @@ def _skip(
     return check
 
 
+def _post_over_budget(gh: GitHubApi, pr: PullRequestFacts, bot_login: str, body: str) -> None:
+    """Edit Sift's earlier over-budget comment, or post one, so each push does not add another."""
+    try:
+        earlier = [
+            c
+            for c in gh.issue_comments(pr.number)
+            if _is_bot(c, bot_login) and OVER_BUDGET_MARKER in (c.get("body") or "")
+        ]
+        if earlier:
+            gh.update_issue_comment(earlier[-1]["id"], body)
+        else:
+            gh.create_issue_comment(pr.number, body)
+    except GitHubError as error:
+        log.warning("could not post the over-budget comment: %s", error)
+
+
+def _dismiss_unreviewed_approval(gh: GitHubApi, pr: PullRequestFacts, settings: Settings) -> None:
+    """An approval of an earlier commit must not cover changes Sift did not review. Dismissing it leaves it stale,
+    so a later review can approve again under the reuse rule."""
+    prior = find_prior(gh.reviews(pr.number), settings.bot_login)
+    if settings.mode is not Mode.ON or prior is None or prior.state != "approved" or prior.commit == pr.head_sha:
+        return
+    try:
+        gh.dismiss_review(
+            pr.number, prior.review_id, "Sift: the new changes are over the review budget, so unreviewed."
+        )
+    except GitHubError as error:
+        log.warning("could not dismiss the approval of %s: %s", prior.commit[:7], error)
+
+
 async def _reuse_outcome(
     gh: GitHubApi, pr: PullRequestFacts, prior: PriorApproval, cfg: SiftConfig, client: ModelClient, policy_passed: bool
 ) -> ReuseOutcome:
@@ -390,8 +430,8 @@ def _coverage(finder_result: FinderResult, verified: Sequence, reviewable: set[s
     )
 
 
-async def _default_find(pr_url: str, cfg: SiftConfig, token: str) -> FinderResult:
-    return await finder_module.find(pr_url, cfg, token)
+async def _default_find(pr_url: str, cfg: SiftConfig, token: str, hidden: tuple[str, ...]) -> FinderResult:
+    return await finder_module.find(pr_url, cfg, token, hidden)
 
 
 async def run(
@@ -473,9 +513,20 @@ async def run(
         )
     reviewable = {f.path for f in scope.files}
 
-    budget = Budget(cfg.budget.max_usd_per_review)
+    limit = cfg.budget.limit(trigger.budget_usd)
+    cost = estimate(scope.finder_files, cfg, token_cost_usd)
+    if cost.usd > limit:
+        reason = f"the review is estimated at ${cost.usd:.2f}, over the ${limit:.2f} budget"
+        if not settings.dry_run:
+            body = over_budget_comment(cost.usd, limit, cfg.budget.max_override_usd, mechanical=len(scope.mechanical))
+            _post_over_budget(gh, pr, settings.bot_login, body)
+            _dismiss_unreviewed_approval(gh, pr, settings)
+        return finish(skipped=reason, check=_skip(gh, pr, settings, reason, conclusion="neutral", title="Over budget"))
+
+    budget = Budget(limit)
     client = model_factory(budget)
-    finder_result = await find(pr.url, cfg, settings.github_token)
+    hidden = tuple(sorted({f.path for f in files} - {f.path for f in scope.finder_files}))
+    finder_result = await find(pr.url, cfg, settings.github_token, hidden)
     if finder_result.prompt_tokens or finder_result.completion_tokens:
         budget.charge(
             "finder",
@@ -483,7 +534,7 @@ async def run(
             prompt_tokens=finder_result.prompt_tokens,
             completion_tokens=finder_result.completion_tokens,
             calls=finder_result.completed_passes,
-            usd=finder_cost_usd(cfg.roles.finder, finder_result.prompt_tokens, finder_result.completion_tokens),
+            usd=token_cost_usd(cfg.roles.finder, finder_result.prompt_tokens, finder_result.completion_tokens),
         )
 
     verified = await verify_all(
@@ -534,6 +585,7 @@ async def run(
         len(scope.files),
         thread_plan,
         pr_url=pr.url,
+        mechanical=len(scope.mechanical),
     )
     check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
     if settings.dry_run:
@@ -578,6 +630,7 @@ def _render(
         threads_resolved=findings.threads_resolved,
         threads_unresolved=findings.plan.fixed - findings.threads_resolved,
         earlier_open=findings.earlier_open,
+        mechanical=findings.mechanical,
     )
     return rendered, event
 

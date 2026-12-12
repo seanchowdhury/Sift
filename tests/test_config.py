@@ -80,6 +80,8 @@ check:
         "approval:\n  reuse: 'review = maybe'",
         "approval:\n  allowed_paths: src",
         "budget:\n  max_usd_per_review: 0",
+        "budget:\n  max_override_usd: -1",
+        "budget:\n  max_override_usd: true",
         "check:\n  fail_on: sometimes",
         "review: [1, 2]",
         "a: [unclosed",
@@ -88,3 +90,11 @@ check:
 def test_bad_config_is_rejected(text):
     with pytest.raises(ConfigError):
         parse_config(text)
+
+
+def test_a_budget_comment_is_capped_by_max_override_usd():
+    budget = parse_config("budget:\n  max_usd_per_review: 0.5\n  max_override_usd: 3\n").budget
+    assert budget.limit(None) == 0.5
+    assert budget.limit(2) == 2
+    assert budget.limit(0.1) == 0.1
+    assert budget.limit(50) == 3

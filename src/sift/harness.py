@@ -29,6 +29,7 @@ class ReviewTask:
     concerns: tuple[Concern, ...]
     guidance: str
     timeout_s: float
+    hidden: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -103,8 +104,12 @@ def lens_groups(level: str, lenses: tuple[str, ...]) -> list[tuple[str, ...]]:
     return [g for g in groups if g]
 
 
-def plan_tasks(config: SiftConfig, pr_url: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> list[ReviewTask]:
-    """The lens tasks, plus one task that checks REVIEW.md's rules when the base branch has one."""
+def plan_tasks(
+    config: SiftConfig, pr_url: str, hidden: tuple[str, ...] = (), timeout_s: float = DEFAULT_TIMEOUT_S
+) -> list[ReviewTask]:
+    """The lens tasks, plus one task that checks REVIEW.md's rules when the base branch has one.
+
+    `hidden` are changed files the finder must not read: ignored, generated and mechanical ones."""
     guidance = (
         "Repository review guidance (from REVIEW.md on the base branch):\n" + config.guidance if config.guidance else ""
     )
@@ -113,7 +118,7 @@ def plan_tasks(config: SiftConfig, pr_url: str, timeout_s: float = DEFAULT_TIMEO
     ]
     if config.guidance:
         groups.append((CONCERNS["rules"],))
-    return [ReviewTask(pr_url, group, guidance, timeout_s) for group in groups]
+    return [ReviewTask(pr_url, group, guidance, timeout_s, hidden) for group in groups]
 
 
 @dataclass(frozen=True)

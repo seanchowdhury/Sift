@@ -57,3 +57,29 @@ def test_too_many_files_is_skipped_with_a_reason():
     files = [make_file(f"src/f{i}.py") for i in range(4)]
     decision = decide_scope(make_pr(), files, ScopeConfig(max_files=3))
     assert not decision.review and "max_files" in decision.reason
+
+
+WHITESPACE_ONLY = "@@ -1,2 +1,2 @@\n-x = 1   \n+x = 1\n y = 2"
+
+
+def test_mechanical_files_are_left_out_and_deleted_ones_stay_visible_to_the_finder():
+    files = [
+        make_file("src/app.py"),
+        make_file("src/tidy.py", WHITESPACE_ONLY),
+        make_file("src/gone.py", status="removed"),
+        make_file("yarn.lock"),
+    ]
+    decision = decide_scope(make_pr(), files, ScopeConfig())
+    assert [f.path for f in decision.files] == ["src/app.py"]
+    assert [f.path for f in decision.mechanical] == ["src/tidy.py"]
+    assert [f.path for f in decision.finder_files] == ["src/app.py", "src/gone.py"]
+
+
+def test_a_pr_that_only_reformats_is_skipped():
+    decision = decide_scope(make_pr(), [make_file("src/tidy.py", WHITESPACE_ONLY)], ScopeConfig())
+    assert not decision.review and "whitespace" in decision.reason
+
+
+def test_max_files_counts_only_files_that_changed_for_real():
+    files = [make_file(f"src/f{i}.py", WHITESPACE_ONLY) for i in range(10)] + [make_file("src/real.py")]
+    assert decide_scope(make_pr(), files, ScopeConfig(max_files=3)).review

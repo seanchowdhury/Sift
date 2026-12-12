@@ -204,6 +204,15 @@ class GitHub:
     def reply_to_comment(self, number: int, comment_id: int, body: str) -> None:
         self._json("POST", f"/pulls/{number}/comments/{comment_id}/replies", json={"body": body})
 
+    def issue_comments(self, number: int) -> list[dict]:
+        return list(self._paginate(f"/issues/{number}/comments"))
+
+    def create_issue_comment(self, number: int, body: str) -> None:
+        self._json("POST", f"/issues/{number}/comments", json={"body": body})
+
+    def update_issue_comment(self, comment_id: int, body: str) -> None:
+        self._json("PATCH", f"/issues/comments/{comment_id}", json={"body": body})
+
     def comment_reactions(self, comment_id: int) -> list[dict]:
         return list(self._paginate(f"/pulls/comments/{comment_id}/reactions", limit=200))
 

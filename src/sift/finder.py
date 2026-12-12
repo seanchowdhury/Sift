@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Mapping
@@ -141,6 +142,8 @@ class PrAgentHarness:
                 "PR_REVIEWER__ENABLE_REVIEW_LABELS_SECURITY": "false",
             }
         )
+        if task.hidden:
+            env["IGNORE__REGEX"] = hidden_paths(task.hidden)
         if self.base_env.get("ANTHROPIC_API_KEY"):
             env["ANTHROPIC__KEY"] = self.base_env["ANTHROPIC_API_KEY"]
         if self.base_env.get("GEMINI_API_KEY"):
@@ -188,6 +191,14 @@ class PrAgentHarness:
         )
 
 
+def hidden_paths(paths: tuple[str, ...]) -> str:
+    """PR-Agent's `ignore.regex`: one anchored pattern per path, as a list its settings loader parses.
+
+    JSON's string escapes are valid TOML, which is how PR-Agent reads a list from the environment.
+    PR-Agent drops a pattern over 1024 characters, so a path that long is still sent."""
+    return json.dumps([f"^{re.escape(path)}$" for path in paths])
+
+
 def instructions(task: ReviewTask) -> str:
     """PR-Agent's extra instructions: noise rules, each concern's text, then REVIEW.md's guidance."""
     parts = [c.instructions for c in task.concerns]
@@ -202,10 +213,12 @@ async def find(
     pr_url: str,
     config: SiftConfig,
     github_token: str,
+    hidden: tuple[str, ...] = (),
     *,
     runner: Runner = subprocess_runner,
     base_env: Mapping[str, str] | None = None,
 ) -> FinderResult:
-    """Run every planned task through PR-Agent in parallel and collect what they found."""
+    """Run every planned task through PR-Agent in parallel and collect what they found. PR-Agent never reads
+    the `hidden` files."""
     harness = PrAgentHarness.for_config(config, github_token, runner=runner, base_env=base_env)
-    return await orchestrate(plan_tasks(config, pr_url), harness)
+    return await orchestrate(plan_tasks(config, pr_url, hidden), harness)

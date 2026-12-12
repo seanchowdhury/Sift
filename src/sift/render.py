@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -157,12 +158,14 @@ def render_review(
     threads_resolved: int = 0,
     threads_unresolved: int = 0,
     earlier_open: Sequence[str] = (),
+    mechanical: int = 0,
 ) -> RenderedReview:
     """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
 
     `threads_resolved` counts fixed threads Sift resolved, `threads_unresolved` fixed ones it could not resolve, and
     `earlier_open` holds one markdown line per earlier finding that still counts, so this review shows the whole
-    current state and Sift can hide its older reviews.
+    current state and Sift can hide its older reviews. `mechanical` counts files left out because they were only
+    renamed or changed only in whitespace.
     """
     comments: list[InlineComment] = []
     outside: list[Finding] = []
@@ -229,12 +232,42 @@ def render_review(
         notes.append(f"{triage.dismissed} dismissed")
     if triage.rejected:
         notes.append(f"{triage.rejected} rejected on verification")
+    if mechanical:
+        notes.append(f"{mechanical} file(s) left out: renamed or changed only in whitespace")
     if notes:
         sections.append("<sub>" + " · ".join(notes) + "</sub>")
     marker = _marker_for(action, approval_sha)
     if marker:
         sections.append(marker)
     return RenderedReview(body="\n\n".join(sections), comments=tuple(comments))
+
+
+OVER_BUDGET_MARKER = "<!-- sift:over-budget -->"
+OVERRIDE_HEADROOM = 1.25  # the estimate is within 30% on past runs; suggest a budget a little above it
+
+
+def over_budget_comment(estimate_usd: float, limit_usd: float, max_override_usd: float, *, mechanical: int) -> str:
+    """The PR comment for a review Sift did not start because its estimate is over the budget."""
+    parts = [
+        f"Sift did not review this PR. It estimates the review at about **${estimate_usd:.2f}**, "
+        f"over the **${limit_usd:.2f}** this run may spend."
+    ]
+    if mechanical:
+        parts.append(
+            f"That already leaves out {mechanical} file(s) that were only renamed or changed only in whitespace."
+        )
+    suggested = math.ceil(estimate_usd * OVERRIDE_HEADROOM)
+    if suggested <= max_override_usd:
+        command = f"/sift review --budget {suggested}"
+        parts.append(f"Someone with write access can run it anyway with this comment:\n\n```\n{command}\n```")
+        parts.append(f"<sub>A comment can allow up to ${max_override_usd:.2f} (`budget.max_override_usd`).</sub>")
+    else:
+        parts.append(
+            f"That is more than a comment can allow (${max_override_usd:.2f}, `budget.max_override_usd` in "
+            "`.sift.yml` on the base branch). Split the PR, or raise that limit."
+        )
+    parts.append(OVER_BUDGET_MARKER)
+    return "\n\n".join(parts)
 
 
 CheckConclusion = Literal["success", "neutral", "failure"]

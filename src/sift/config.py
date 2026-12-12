@@ -38,6 +38,8 @@ DEFAULT_IGNORE = (
     "package-lock.json",
     "pnpm-lock.yaml",
     "go.sum",
+    "bun.lockb",
+    "npm-shrinkwrap.json",
     "dist/",
     "build/",
     "vendor/",
@@ -114,6 +116,11 @@ class ApprovalPolicy:
 @dataclass(frozen=True)
 class BudgetConfig:
     max_usd_per_review: float = 1.0
+    max_override_usd: float = 10.0
+
+    def limit(self, requested: float | None) -> float:
+        """The spend limit of one run: the configured one, or what a `--budget` asked for up to the override cap."""
+        return self.max_usd_per_review if requested is None else min(requested, self.max_override_usd)
 
 
 @dataclass(frozen=True)
@@ -261,11 +268,19 @@ def _parse_approval(raw: Mapping[str, Any]) -> ApprovalPolicy:
     )
 
 
+def _usd(value: Any, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ConfigError(f"`{where}` must be a positive number")
+    return float(value)
+
+
 def _parse_budget(raw: Mapping[str, Any]) -> BudgetConfig:
-    usd = _section(raw, "budget", {"max_usd_per_review"}).get("max_usd_per_review", 1.0)
-    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or usd <= 0:
-        raise ConfigError("`budget.max_usd_per_review` must be a positive number")
-    return BudgetConfig(max_usd_per_review=float(usd))
+    s = _section(raw, "budget", {"max_usd_per_review", "max_override_usd"})
+    defaults = BudgetConfig()
+    return BudgetConfig(
+        max_usd_per_review=_usd(s.get("max_usd_per_review", defaults.max_usd_per_review), "budget.max_usd_per_review"),
+        max_override_usd=_usd(s.get("max_override_usd", defaults.max_override_usd), "budget.max_override_usd"),
+    )
 
 
 def _parse_check(raw: Mapping[str, Any]) -> CheckConfig:

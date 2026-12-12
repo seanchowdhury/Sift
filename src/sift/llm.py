@@ -28,6 +28,12 @@ class Budget:
 
     limit_usd: float
     _ledger: dict[Role, RoleUsage] = field(default_factory=dict, init=False, repr=False)
+    _unpriced: set[str] = field(default_factory=set, init=False, repr=False)
+
+    @property
+    def unpriced(self) -> tuple[str, ...]:
+        """Models charged with no known price. Their calls count as $0, so the limit did not cover them."""
+        return tuple(sorted(self._unpriced))
 
     @property
     def spent_usd(self) -> float:
@@ -46,8 +52,19 @@ class Budget:
             raise BudgetExceeded(f"the review budget of ${self.limit_usd:.2f} is used up")
 
     def charge(
-        self, role: Role, model: str, *, usd: float, prompt_tokens: int = 0, completion_tokens: int = 0, calls: int = 1
+        self,
+        role: Role,
+        model: str,
+        *,
+        usd: float | None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        calls: int = 1,
     ) -> None:
+        """`usd` is None when the model's price is unknown."""
+        if usd is None:
+            self._unpriced.add(model)
+            usd = 0.0
         earlier = self._ledger.get(role) or RoleUsage(model, 0, 0, 0, 0.0)
         self._ledger[role] = replace(
             earlier,
@@ -83,18 +100,18 @@ def extract_json(text: str) -> dict:
     raise ValueError("the model reply had no JSON object")
 
 
-def finder_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Price PR-Agent's token usage, which its JSON reports without a cost."""
+def token_price_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
+    """Price a token count, or None when LiteLLM knows no price for the model."""
     import litellm
 
     try:
         prompt, completion = litellm.cost_per_token(
             model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens
         )
-        return float(prompt + completion)
-    except Exception:
-        log.warning("no price known for %s; the finder cost is not counted", model)
-        return 0.0
+    except Exception as error:
+        log.warning("no price known for %s: %s", model, error)
+        return None
+    return float(prompt + completion)
 
 
 class LiteLLMClient:
@@ -120,11 +137,12 @@ class LiteLLMClient:
             timeout=self.timeout,
             num_retries=2,
         )
+        usd: float | None
         try:
             usd = float(litellm.completion_cost(completion_response=response) or 0.0)
-        except Exception:
-            log.warning("no price known for %s; this call is not counted against the budget", model)
-            usd = 0.0
+        except Exception as error:
+            log.warning("no price known for %s; this call is not counted against the budget: %s", model, error)
+            usd = None
         tokens = getattr(response, "usage", None)
         self.budget.charge(
             role,

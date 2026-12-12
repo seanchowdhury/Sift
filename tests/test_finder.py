@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -7,7 +8,7 @@ import pytest
 from conftest import sync
 
 from sift.config import parse_config
-from sift.finder import PrAgentHarness, find, parse_candidates
+from sift.finder import PrAgentHarness, find, hidden_paths, parse_candidates
 from sift.harness import plan_tasks
 
 SAMPLE = {
@@ -194,3 +195,34 @@ async def test_passes_that_write_a_review_count_as_completed():
 
     result = await find("u", parse_config(None), "tok", runner=runner, base_env={})
     assert result.completed_passes == 2 and result.failed_passes == 0
+
+
+def test_hidden_files_reach_pr_agent_as_exact_ignore_patterns():
+    (first, *_) = plan_tasks(parse_config(None), "u", ("src/a.py", "yarn.lock"))
+    env = PrAgentHarness.for_config(parse_config(None), "tok", base_env={}).env(first)
+    assert json.loads(env["IGNORE__REGEX"]) == [r"^src/a\.py$", r"^yarn\.lock$"]
+
+
+def test_with_nothing_hidden_pr_agent_keeps_its_own_ignore_patterns():
+    (first, *_) = plan_tasks(parse_config(None), "u")
+    assert "IGNORE__REGEX" not in PrAgentHarness.for_config(parse_config(None), "tok", base_env={}).env(first)
+
+
+def test_pinned_pr_agent_drops_exactly_the_hidden_files(tmp_path):
+    """The contract with PR-Agent itself: its settings loader parses the list and its file filter applies it."""
+    hidden = ("src/a.py", "we ird/[x]+(1).py", "dir/ü.js")
+    probe = (
+        "import json, sys\n"
+        "from types import SimpleNamespace\n"
+        "from pr_agent.algo.file_filter import filter_ignored\n"
+        "names = json.loads(sys.argv[1])\n"
+        "kept = filter_ignored([SimpleNamespace(filename=n) for n in names])\n"
+        "print(json.dumps([f.filename for f in kept]))\n"
+    )
+    names = [*hidden, "src/a.pyx", "src/aXpy", "x/src/a.py", "keep.py"]
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "IGNORE__REGEX": hidden_paths(hidden)}
+    out = subprocess.run(
+        [sys.executable, "-c", probe, json.dumps(names)], env=env, cwd=tmp_path, capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == ["src/a.pyx", "src/aXpy", "x/src/a.py", "keep.py"]

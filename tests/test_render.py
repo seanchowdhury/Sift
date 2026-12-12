@@ -10,7 +10,7 @@ from sift.approval import (
     find_prior,
 )
 from sift.domain import Coverage, Severity
-from sift.render import check_output, patch_lines, render_review
+from sift.render import OVER_BUDGET_MARKER, check_output, over_budget_comment, patch_lines, render_review
 from sift.triage import FINGERPRINT_MARKER
 
 PATCH = "@@ -10,4 +10,5 @@ def f():\n a\n-b\n+b2\n+b3\n c\n d\n@@ -40,2 +41,3 @@\n x\n+y\n z"
@@ -163,3 +163,22 @@ class TestCheckOutput:
     def test_an_incomplete_review_is_never_a_success(self):
         out = check_output(make_triage(), Severity.BLOCKER, Coverage(failed_passes=1))
         assert out.conclusion == "neutral" and "Incomplete" in out.summary
+
+
+def test_the_over_budget_comment_gives_the_command_to_run_it_anyway():
+    body = over_budget_comment(3.10, 1.0, 10.0, mechanical=4)
+    assert "$3.10" in body and "$1.00" in body
+    assert "/sift review --budget 4" in body
+    assert "4 file(s)" in body
+    assert OVER_BUDGET_MARKER in body
+
+
+def test_the_suggested_budget_stops_at_the_cap_when_the_cap_covers_the_estimate():
+    body = over_budget_comment(9.0, 1.0, 10.0, mechanical=0)
+    assert "/sift review --budget 10" in body and "Split the PR" not in body
+
+
+def test_the_over_budget_comment_says_when_no_comment_can_allow_enough():
+    body = over_budget_comment(30.0, 1.0, 10.0, mechanical=0)
+    assert "/sift review --budget" not in body and "budget.max_override_usd" in body
+    assert "file(s)" not in body

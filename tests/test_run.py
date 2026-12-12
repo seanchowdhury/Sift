@@ -11,7 +11,9 @@ from fakes import FakeModel
 
 from sift.approval import Mode, approval_marker
 from sift.config import parse_config
+from sift.harness import FinderResult
 from sift.llm import LiteLLMClient
+from sift.render import OVER_BUDGET_MARKER
 from sift.run import RunResult, Settings, Trigger, run
 from sift.triage import FINGERPRINT_MARKER
 from sift.usage import RoleUsage
@@ -334,7 +336,8 @@ def test_config_and_guidance_come_from_the_base_commit_not_the_head():
 
 
 def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approval_is_blocked(monkeypatch):
-    monkeypatch.setattr("sift.run.finder_cost_usd", lambda *args: 0.6)
+    # The estimate comes in under the cap, and the finder then spends more than it.
+    monkeypatch.setattr("sift.run.token_price_usd", lambda model, prompt, completion: 0.6 if prompt == 10 else 0.0)
     gh = world(config="budget:\n  max_usd_per_review: 0.5\n")
 
     class NeverCalled(LiteLLMClient):
@@ -406,7 +409,7 @@ def record_of(gh, candidates=(), *, mode=Mode.OFF, trigger=None, factory=None, f
 
 
 def test_the_record_of_a_reviewed_run_counts_findings_per_role_tokens_and_cost(monkeypatch):
-    monkeypatch.setattr("sift.run.finder_cost_usd", lambda *args: 0.05)
+    monkeypatch.setattr("sift.run.token_price_usd", lambda *args: 0.05)
     gh = world()
     found = [issue(5, "blocker"), issue(10, "major"), issue(15, "major"), issue(20, "major")]
     record = record_of(
@@ -487,3 +490,134 @@ def test_a_dry_run_record_says_it_posted_nothing():
     record = record_of(gh, [issue(5, "blocker")], dry_run=True)
     assert record.dry_run and record.posted_inline == 0 and record.confirmed == 1
     assert gh.created == [] and record.usage["verifier"].calls == 1
+
+
+def pricey(monkeypatch, usd_per_token: float = 1e-4) -> None:
+    """Price every model at $100 per million tokens, so the one-file PR in `world` estimates at about $3."""
+    monkeypatch.setattr(
+        "sift.run.token_price_usd", lambda model, prompt, completion: (prompt + completion) * usd_per_token
+    )
+
+
+def spying_finder(seen: list):
+    async def find(pr_url, cfg, token, hidden=()):
+        seen.append(hidden)
+        return FinderResult()
+
+    return find
+
+
+def budgets_seen(seen: list):
+    def factory(budget):
+        seen.append(budget.limit_usd)
+        return verifier_by_title()
+
+    return factory
+
+
+def test_a_review_estimated_over_the_budget_never_starts_the_finder_and_says_how_to_run_it(monkeypatch):
+    pricey(monkeypatch)
+    gh, called = world(), []
+    result = sync(run)(
+        gh, Trigger(7, manual=False), settings(), model_factory=budgets_seen([]), find=spying_finder(called)
+    )
+
+    assert called == [] and gh.created == []
+    (comment,) = gh.issue_comment_log
+    assert "/sift review --budget" in comment["body"] and OVER_BUDGET_MARKER in comment["body"]
+    assert gh.checks[0]["conclusion"] == "neutral" and gh.checks[0]["title"] == "Over budget"
+    assert result.record.outcome == "skipped" and "estimated" in result.record.skip_reason
+
+
+def test_each_push_updates_the_one_over_budget_comment(monkeypatch):
+    pricey(monkeypatch)
+    gh = world()
+    for _ in range(3):
+        go(gh, finder=spying_finder([]))
+    assert len(gh.issue_comment_log) == 1
+
+
+def test_a_writer_can_raise_the_budget_for_one_run(monkeypatch):
+    pricey(monkeypatch)
+    gh, limits = world(permissions={"maint": "write"}), []
+    trigger = Trigger(7, manual=True, actor="maint", budget_usd=5)
+    sync(run)(gh, trigger, settings(), model_factory=budgets_seen(limits), find=finder_returning([]))
+    assert limits == [5] and len(gh.created) == 1 and gh.issue_comment_log == []
+
+
+def test_a_raised_budget_stops_at_max_override_usd(monkeypatch):
+    pricey(monkeypatch)
+    gh = world(config="budget:\n  max_override_usd: 2\n", permissions={"maint": "admin"})
+    trigger = Trigger(7, manual=True, actor="maint", budget_usd=500)
+    result = sync(run)(gh, trigger, settings(), model_factory=budgets_seen([]), find=spying_finder([]))
+    assert gh.created == [] and "over the $2.00 budget" in result.skipped
+    assert "more than a comment can allow" in gh.issue_comment_log[0]["body"]
+
+
+def test_someone_without_write_access_cannot_raise_the_budget(monkeypatch):
+    pricey(monkeypatch)
+    gh, called = world(permissions={"guest": "read"}), []
+    trigger = Trigger(7, manual=True, actor="guest", budget_usd=5)
+    result = sync(run)(gh, trigger, settings(), model_factory=budgets_seen([]), find=spying_finder(called))
+    assert called == [] and gh.created == [] and gh.issue_comment_log == []
+    assert "needs write access" in result.skipped
+
+
+def test_a_dry_run_over_the_budget_posts_nothing(monkeypatch):
+    pricey(monkeypatch)
+    gh = world()
+    result = go(gh, finder=spying_finder([]), dry_run=True)
+    assert result.skipped and gh.issue_comment_log == [] and gh.checks == []
+
+
+def test_the_finder_never_reads_ignored_or_mechanical_files_and_the_review_says_how_many_were_left_out():
+    files = [
+        make_file("app/db.py", PATCH),
+        make_file("app/tidy.py", "@@ -1,2 +1,2 @@\n-x = 1   \n+x = 1\n y = 2"),
+        make_file("poetry.lock"),
+        make_file("app/gone.py", status="removed"),
+    ]
+    gh, seen = FakeGitHub(make_pr(), files, texts={"app/db.py": source_file(), ".sift.yml": CONFIG}), []
+    go(gh, finder=spying_finder(seen))
+    assert seen == [("app/tidy.py", "poetry.lock")]
+    assert "1 file(s) left out: renamed or changed only in whitespace" in gh.created[0]["body"]
+
+
+def test_skipping_over_the_budget_dismisses_an_approval_of_an_earlier_commit(monkeypatch):
+    pricey(monkeypatch)
+    gh = world()
+    prior = gh.seed_approval(OLD_HEAD)
+    go(gh, mode=Mode.ON, finder=spying_finder([]))
+    assert [review_id for review_id, _ in gh.dismissed] == [prior]
+
+
+def test_skipping_over_the_budget_leaves_an_approval_alone_when_approvals_are_off(monkeypatch):
+    pricey(monkeypatch)
+    gh = world()
+    gh.seed_approval(OLD_HEAD)
+    go(gh, mode=Mode.OBSERVE, finder=spying_finder([]))
+    assert gh.dismissed == []
+
+
+def test_a_model_with_no_known_price_is_reviewed_and_the_review_says_its_cost_was_not_counted(monkeypatch):
+    monkeypatch.setattr("sift.run.token_price_usd", lambda *args: None)
+    gh = world(config="roles:\n  finder: acme/unknown\n")
+    go(gh)
+    assert (
+        "no price known for acme/unknown, gemini/gemini-3.8-flash, so their cost was not counted"
+        in gh.created[0]["body"]
+    )
+
+
+def test_a_verifier_call_with_no_known_price_is_named_in_the_review():
+    gh = world()
+
+    def factory(budget):
+        def answer(model, system, user):
+            budget.charge("verifier", "acme/mystery", usd=None)
+            return verifier_by_title().answer(model, system, user)
+
+        return FakeModel(answer)
+
+    record_of(gh, [issue(5)], factory=factory)
+    assert "no price known for acme/mystery" in gh.created[0]["body"]

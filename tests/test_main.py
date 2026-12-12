@@ -188,3 +188,21 @@ def test_an_ignored_event_leaves_no_record(tmp_path):
         "SIFT_RECORD_PATH": str(target),
     }
     assert main([], env=env) == 0 and not target.exists()
+
+
+@pytest.mark.parametrize(
+    "body, usd",
+    [
+        ("/sift review --budget 4", 4.0),
+        ("/sift review --budget $2.50", 2.5),
+        ("/sift review --budget=3", 3.0),
+        ("/sift review\nplease use --budget 9 next time", None),
+    ],
+)
+def test_a_budget_on_the_command_line_of_the_comment_is_read(body, usd):
+    assert parse_event("issue_comment", comment(body)) == Trigger(5, manual=True, actor="maint", budget_usd=usd)
+
+
+@pytest.mark.parametrize("body", ["/sift review --budget", "/sift review --budget lots", "/sift review --budget 0"])
+def test_a_budget_that_is_not_a_positive_amount_is_ignored(body):
+    assert isinstance(parse_event("issue_comment", comment(body)), Ignored)

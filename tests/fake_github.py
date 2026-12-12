@@ -41,6 +41,7 @@ class FakeGitHub:
         self.thread_writes_fail = False
         self.minimize_fails = False
         self.minimized: list[tuple[str, str]] = []
+        self.issue_comment_log: list[dict] = []
         self._next_id = 100
 
     def _id(self) -> int:
@@ -67,6 +68,15 @@ class FakeGitHub:
 
     def comment_reactions(self, comment_id):
         return self.reactions.get(comment_id, [])
+
+    def issue_comments(self, number):
+        return [dict(c) for c in self.issue_comment_log]
+
+    def create_issue_comment(self, number, body):
+        self.issue_comment_log.append({"id": self._id(), "body": body, "user": {"login": BOT}})
+
+    def update_issue_comment(self, comment_id, body):
+        next(c for c in self.issue_comment_log if c["id"] == comment_id)["body"] = body
 
     def pr_commit_shas(self, number):
         return list(self.commit_shas)
@@ -176,7 +186,7 @@ class FakeGitHub:
 
 
 def finder_returning(candidates, **result_args):
-    async def find(pr_url, cfg, token):
+    async def find(pr_url, cfg, token, hidden=()):
         return FinderResult(candidates=tuple(candidates), **result_args)
 
     return find

@@ -62,16 +62,19 @@ class _Entry:
         return self.confirmed.severity, self.confirmed.confidence, self.candidate.finder_confidence or 0
 
 
-def _same_cause(a: _Entry, b: _Entry) -> bool:
-    sa, sb = a.candidate.span, b.candidate.span
+def same_cause(a: Candidate, b: Candidate, evidence: tuple[str, str] | None = None) -> bool:
+    """Whether two candidates are one defect: lines that touch in one file, and the same quoted evidence once
+    verified, or alike words in their titles and bodies. Triage and the pre-verify merge share this test."""
+    sa, sb = a.span, b.span
     if sa.path != sb.path or sa.start > sb.end + LINE_SLACK or sb.start > sa.end + LINE_SLACK:
         return False
-    if _squash(a.confirmed.evidence) == _squash(b.confirmed.evidence):
+    if evidence is not None and _squash(evidence[0]) == _squash(evidence[1]):
         return True
-    return (
-        _similarity(f"{a.candidate.title} {a.candidate.body}", f"{b.candidate.title} {b.candidate.body}")
-        >= TEXT_SIMILARITY
-    )
+    return _similarity(f"{a.title} {a.body}", f"{b.title} {b.body}") >= TEXT_SIMILARITY
+
+
+def _same_cause(a: _Entry, b: _Entry) -> bool:
+    return same_cause(a.candidate, b.candidate, (a.confirmed.evidence, b.confirmed.evidence))
 
 
 def _groups(entries: Sequence[_Entry]) -> list[list[_Entry]]:

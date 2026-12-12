@@ -103,7 +103,28 @@ def candidate_from(issue: object, lens: str, *, root: Path | None = None) -> Can
         lens=lens,
         finder_confidence=_int_or_none(issue.get("confidence")),
         suggestion=suggestion.strip("\n") if isinstance(suggestion, str) and suggestion.strip() else None,
+        related=_related(issue.get("related"), span, root),
     )
+
+
+def _related(value: object, own: Span, root: Path | None) -> tuple[Span, ...]:
+    """The other locations an agent listed for an issue. A malformed one, or one outside the repository, is skipped."""
+    spans: dict[Span, None] = {}
+    for entry in _list(value):
+        if not isinstance(entry, dict):
+            continue
+        path = _repository_path(str(entry.get("relevant_file") or ""), root)
+        start = _int_or_none(entry.get("start_line"))
+        end = _int_or_none(entry.get("end_line"))
+        if path is None or start is None:
+            continue
+        try:
+            span = Span(path, start, end if end is not None and end >= start else start)
+        except ValueError:
+            continue
+        if span != own:
+            spans[span] = None
+    return tuple(spans)
 
 
 def parse_candidates(data: object, lens: str) -> list[Candidate]:

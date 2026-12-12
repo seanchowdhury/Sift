@@ -64,6 +64,7 @@ class OrchestrationNote:
 
     mode: str
     reason: str
+    merged: int = 0  # candidates folded into another before the verifier saw them
 
 
 @dataclass(frozen=True)
@@ -169,7 +170,9 @@ def _role_usage(role: str, raw: Any) -> RoleUsage:
 def _orchestration(raw: Any) -> OrchestrationNote:
     if not isinstance(raw, dict):
         raise RecordError("`orchestration` in the run record is not an object")
-    return OrchestrationNote(_field(raw, "mode", str), _field(raw, "reason", str))
+    return OrchestrationNote(
+        _field(raw, "mode", str), _field(raw, "reason", str), _field(raw, "merged", int) if "merged" in raw else 0
+    )
 
 
 def _parse(data: Mapping[str, Any]) -> RunRecord:
@@ -328,7 +331,8 @@ def render_summary(record: RunRecord) -> str:
         "",
     ]
     if record.orchestration:
-        lines += [f"Plan: **{record.orchestration.mode}**, {record.orchestration.reason}", ""]
+        note = record.orchestration
+        lines += [f"Plan: **{note.mode}**, {note.reason}; {note.merged} candidate(s) merged before verification", ""]
     if record.outcome == "reviewed":
         lines += [
             "| Findings | |",

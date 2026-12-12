@@ -82,6 +82,8 @@ class Candidate:
     lens: str
     finder_confidence: int | None
     suggestion: str | None
+    found_by: tuple[str, ...] = ()  # `harness/task` of each reviewer that reported it; set only when orchestrated
+    related: tuple[Span, ...] = ()  # other places the same defect shows up
 
 
 @dataclass(frozen=True)

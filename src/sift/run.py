@@ -37,6 +37,7 @@ from sift.explain import summarize
 from sift.github import GitHubError
 from sift.harness import FinderResult
 from sift.llm import Budget, BudgetExceeded, ModelClient, token_price_usd
+from sift.merge import merge_candidates
 from sift.plan import plan as plan_review
 from sift.render import (
     OVER_BUDGET_MARKER,
@@ -574,8 +575,12 @@ async def run(
     context = ""
     if cfg.explain.findings or cfg.explain.summary:
         context = await asyncio.to_thread(PrDescription(gh.issue).context, pr)
+    candidates = finder_result.candidates
+    if orchestrated:
+        candidates = tuple(merge_candidates(candidates))
+        note = OrchestrationNote(review_plan.mode, review_plan.reason, len(finder_result.candidates) - len(candidates))
     verified = await verify_all(
-        finder_result.candidates,
+        candidates,
         model=cfg.roles.verifier,
         client=client,
         read_file=lambda path: gh.file_text(path, pr.head_sha),
@@ -657,7 +662,7 @@ async def run(
         check=check,
         budget=budget,
         findings=findings,
-        candidates=len(finder_result.candidates),
+        candidates=len(candidates),
         verified=verified,
         orchestration=note,
     )

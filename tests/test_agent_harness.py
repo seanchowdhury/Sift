@@ -159,3 +159,16 @@ def test_an_agent_spec_names_the_models_it_can_run():
 async def test_an_answer_without_an_issue_list_fails_the_pass(tmp_path, bad):
     reply = AgentReply(bad if isinstance(bad, dict) else None, "", 1, 1, 0.0, None)
     assert not (await harness(FakeAgent(reply)).review(TASK, PR, Workspace(tmp_path, "d"))).completed
+
+
+def test_the_related_field_is_in_the_orchestrated_schema_only():
+    import json
+
+    from sift.agent_harness import AGENT_SCHEMA, ORCHESTRATED_SCHEMA, RELATED_HINT
+
+    def item(schema):
+        return json.loads(schema)["properties"]["issues"]["items"]["properties"]
+
+    assert "related" in item(ORCHESTRATED_SCHEMA) and "related" not in item(AGENT_SCHEMA)
+    assert "related" not in json.loads(ORCHESTRATED_SCHEMA)["properties"]["issues"]["items"]["required"]
+    assert RELATED_HINT

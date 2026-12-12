@@ -8,7 +8,8 @@ import pytest
 from conftest import make_pr, sync
 
 from sift.config import parse_config
-from sift.finder import PrAgentHarness, hidden_paths, parse_candidates, pr_agent_finder
+from sift.domain import Span
+from sift.finder import PrAgentHarness, candidate_from, hidden_paths, parse_candidates, pr_agent_finder
 from sift.harness import plan_tasks
 
 SAMPLE = {
@@ -238,3 +239,22 @@ def test_pinned_pr_agent_drops_exactly_the_hidden_files(tmp_path):
     )
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout.strip().splitlines()[-1]) == ["src/a.pyx", "src/aXpy", "x/src/a.py", "keep.py"]
+
+
+def test_an_agent_issue_may_list_related_locations_and_a_malformed_one_is_skipped():
+    issue = {
+        "relevant_file": "a.py",
+        "start_line": 3,
+        "end_line": 3,
+        "issue_content": "x",
+        "related": [
+            {"relevant_file": "b.py", "start_line": 9, "end_line": 12},
+            {"relevant_file": "../etc/passwd", "start_line": 1, "end_line": 1},
+            {"relevant_file": "a.py", "start_line": 3, "end_line": 3},
+            "junk",
+            {"relevant_file": "c.py"},
+        ],
+    }
+    assert candidate_from(issue, "logic").related == (Span("b.py", 9, 12),)
+    assert candidate_from({**issue, "related": None}, "logic").related == ()
+    assert candidate_from({k: v for k, v in issue.items() if k != "related"}, "logic").related == ()

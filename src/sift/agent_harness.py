@@ -70,6 +70,34 @@ AGENT_SCHEMA = json.dumps(
 )
 
 
+_LOCATION = {
+    "type": "object",
+    "properties": {
+        "relevant_file": {"type": "string"},
+        "start_line": {"type": "integer"},
+        "end_line": {"type": "integer"},
+    },
+    "required": ["relevant_file", "start_line", "end_line"],
+}
+
+
+def _with_related() -> str:
+    schema = json.loads(AGENT_SCHEMA)
+    schema["properties"]["issues"]["items"]["properties"]["related"] = {
+        "type": "array",
+        "description": "other places the same defect shows up, such as callers it breaks",
+        "items": _LOCATION,
+    }
+    return json.dumps(schema)
+
+
+ORCHESTRATED_SCHEMA = _with_related()
+RELATED_HINT = (
+    "When one defect shows up in other places, such as callers it breaks, report it once and list those places "
+    "in `related`."
+)
+
+
 def fit_diff(diff: str, hidden: tuple[str, ...], limit: int = MAX_DIFF_CHARS) -> tuple[str, list[str]]:
     """The diff's per-file sections, in order, without the hidden files, up to `limit` characters. Also the paths
     of the files left out for size."""
@@ -96,6 +124,7 @@ class CodingAgentHarness:
     max_findings: int
     billing: Billing = "subscription"
     needs_workspace: bool = True
+    related: bool = False  # ask for `related` locations too: the orchestrated finder merges on them
     fence: str = field(default_factory=lambda: secrets.token_hex(8))  # the PR's author cannot guess it
 
     @property
@@ -116,6 +145,7 @@ class CodingAgentHarness:
                 f"Report at most {self.max_findings} issues. Explore the repository to confirm each one: read the "
                 "changed files, their callers and the code they call. Report only defects introduced by this diff. "
                 "Give each path relative to the repository root and line numbers in the PR's version of the file.",
+                RELATED_HINT if self.related else "",
                 f"The PR's unified diff, between the lines `<diff-{self.fence}>` and `</diff-{self.fence}>`:\n"
                 f"<diff-{self.fence}>\n{shown}\n</diff-{self.fence}>",
                 not_shown,
@@ -127,7 +157,12 @@ class CodingAgentHarness:
         assert workspace is not None  # `orchestrate` prepares one for a harness with `needs_workspace`
         try:
             reply = await asyncio.wait_for(
-                self.agent.explore(self.prompt(task, workspace.diff), AGENT_SYSTEM, AGENT_SCHEMA, workspace.root),
+                self.agent.explore(
+                    self.prompt(task, workspace.diff),
+                    AGENT_SYSTEM,
+                    ORCHESTRATED_SCHEMA if self.related else AGENT_SCHEMA,
+                    workspace.root,
+                ),
                 task.timeout_s,
             )
         except TimeoutError:

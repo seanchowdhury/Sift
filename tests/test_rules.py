@@ -8,7 +8,8 @@ from fakes import FakeModel
 from sift.approval import Mode, evaluate_policy
 from sift.config import ApprovalPolicy, ConfigError, ReviewConfig, parse_config
 from sift.domain import Category, Confirmed, Coverage, Rejected, Severity
-from sift.finder import plan_passes
+from sift.finder import instructions
+from sift.harness import plan_tasks
 from sift.render import check_output, finding_text
 from sift.run import Settings, Trigger, run
 from sift.threads import earlier_thread
@@ -20,6 +21,7 @@ RULES = """# Review rules
 ## Domain objects never import infrastructure
 Modules under `domain/` must not import from `infra/`.
 """
+URL = "https://github.com/o/r/pull/1"
 RULE = "Domain objects never import infrastructure"
 FILE = "from infra.db import session\n\nclass Order:\n    pass\n"
 ANSWER = {"verdict": "confirmed", "severity": "minor", "category": "rule", "confidence": 0.9,
@@ -27,9 +29,9 @@ ANSWER = {"verdict": "confirmed", "severity": "minor", "category": "rule", "conf
 
 
 def test_a_rules_pass_runs_only_when_the_base_branch_has_a_review_md():
-    assert "rules" not in [p.name for p in plan_passes(parse_config(None))]
-    rules_pass = plan_passes(parse_config(None, RULES))[-1]
-    assert rules_pass.name == "rules" and RULE in rules_pass.instructions
+    assert "rules" not in [t.name for t in plan_tasks(parse_config(None), URL)]
+    rules_task = plan_tasks(parse_config(None, RULES), URL)[-1]
+    assert rules_task.name == "rules" and RULE in instructions(rules_task)
 
 
 def test_a_finding_that_cites_a_real_rule_is_confirmed_with_the_rule_name():

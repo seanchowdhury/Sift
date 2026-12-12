@@ -8,7 +8,7 @@ Sift is a low-noise pull request reviewer. It wraps the PR-Agent CLI and adds th
 event (pull_request | issue_comment "/sift review")
   -> load      .sift.yml + REVIEW.md from the BASE branch, approval mode from SIFT_APPROVALS
   -> scope     skip drafts, bots, forks, ignored and generated files
-  -> find      PR-Agent `review` per lens group, plus a `rules` pass when REVIEW.md exists; publishing off
+  -> find      one harness task per lens group (PR-Agent `review`), plus a `rules` pass when REVIEW.md exists; publishing off
   -> verify    one verifier call per candidate; evidence quote must exist in the file
   -> triage    merge duplicates, drop repeats of earlier Sift comments and 👎 ones, rank, cap
   -> threads   recheck Sift's earlier inline threads; resolve the fixed ones, reopen the ones that came back
@@ -21,6 +21,18 @@ The core is pure functions over typed values. One shell module, `run.py`, does a
 ## Seam with PR-Agent
 
 Sift runs `python -m pr_agent.cli --pr_url <url> --json-output <file> review` as a subprocess, with settings passed as environment variables (`SECTION__KEY`). It never imports PR-Agent internals. It reads `review.key_issues_to_review`, `usage` and `coverage` from the JSON file. PR-Agent is pinned to an exact version because that JSON shape is the only contract.
+
+Reviewers sit behind a small seam in `harness.py`. `plan_tasks(config, pr_url)` turns the config into `ReviewTask`s: one per lens group (by `review.level`), plus a `rules` task when the base branch has a REVIEW.md. A task holds its `Concern`s (name and instructions, from the `CONCERNS` table), the REVIEW.md guidance and a timeout. A `Harness` runs one task and returns a `HarnessResult` (candidates, whether it completed, whether any chunk failed, unreviewed files, tokens). `orchestrate(tasks, harness)` runs the tasks in parallel and folds the results into the frozen `FinderResult` that `run` reads. `Candidate.lens` is the task name. `PrAgentHarness` in `finder.py` is the only harness today: one task is one PR-Agent subprocess.
+
+```python
+@dataclass(frozen=True)
+class Concern: name: str; instructions: str
+@dataclass(frozen=True)
+class ReviewTask: pr_url: str; concerns: tuple[Concern, ...]; guidance: str; timeout_s: float
+class Harness(Protocol):
+    name: str
+    async def review(self, task: ReviewTask) -> HarnessResult: ...
+```
 
 Settings Sift forces on every run:
 
@@ -144,7 +156,8 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `config.py` | parse `.sift.yml` into frozen config; reject unknown keys | yes |
 | `globs.py` | gitignore-style matching | yes |
 | `scope.py` | skip decision and reviewable files | yes |
-| `finder.py` | PR-Agent subprocess, env, JSON parse into `Candidate` | boundary |
+| `harness.py` | `Harness` seam, `ReviewTask`, concern table, `plan_tasks`, `orchestrate`, `FinderResult` | yes |
+| `finder.py` | `PrAgentHarness`: PR-Agent subprocess, env, JSON parse into `Candidate` | boundary |
 | `llm.py` | LiteLLM calls, JSON extraction, per-review budget | boundary |
 | `verify.py` | verifier prompt and verdict parse into `Verdict` | prompt + parse pure |
 | `triage.py` | dedupe, fingerprints, rank, cap | yes |

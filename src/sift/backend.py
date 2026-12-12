@@ -17,6 +17,7 @@ from sift.harness import Finder
 from sift.llm import LiteLLMClient, ModelFactory
 from sift.orchestrator import Orchestrator, orchestrator
 from sift.usage import Billing, subscription_note
+from sift.workspace import checkout
 
 
 class BackendError(ValueError):
@@ -38,7 +39,8 @@ class Backend:
 
 
 def api_backend(env: Mapping[str, str]) -> Backend:
-    return Backend("pr-agent", LiteLLMClient, partial(pr_agent_finder, base_env=env), "api", orchestrator(env))
+    finder = partial(pr_agent_finder, check_out=checkout, base_env=env)
+    return Backend("pr-agent", LiteLLMClient, finder, "api", orchestrator(env, check_out=checkout))
 
 
 def agent_backend(spec: AgentSpec, env: Mapping[str, str], runner: AgentRunner = subprocess_agent) -> Backend:
@@ -50,7 +52,7 @@ def agent_backend(spec: AgentSpec, env: Mapping[str, str], runner: AgentRunner =
     return Backend(
         spec.name,
         lambda budget: AgentModelClient(budget, spec, base_env=env, runner=runner),
-        agent_finder(spec, env, runner),
+        agent_finder(spec, env, checkout, runner),
         "subscription",
     )
 

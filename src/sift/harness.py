@@ -18,7 +18,7 @@ from typing import Protocol
 from sift.config import SiftConfig
 from sift.domain import Candidate, PullRequestFacts
 from sift.usage import Billing
-from sift.workspace import CheckoutError, checkout
+from sift.workspace import CheckoutError
 
 log = logging.getLogger("sift")
 
@@ -216,7 +216,7 @@ class WorkspaceError(RuntimeError):
 
 @asynccontextmanager
 async def prepared(
-    pr: PullRequestFacts, source: DiffSource, github_token: str, check_out: CheckOut | None = None
+    pr: PullRequestFacts, source: DiffSource, github_token: str, check_out: CheckOut
 ) -> AsyncIterator[Workspace]:
     """The PR's diff and a checkout of its head, deleted on exit. Git and GitHub run off the event loop."""
     diff = await asyncio.to_thread(source.compare_diff, pr.base_sha, pr.head_sha)
@@ -225,9 +225,7 @@ async def prepared(
     stack = ExitStack()
     try:
         try:
-            root = await asyncio.to_thread(
-                stack.enter_context, (check_out or checkout)(pr.base_repo, pr.head_sha, github_token)
-            )
+            root = await asyncio.to_thread(stack.enter_context, check_out(pr.base_repo, pr.head_sha, github_token))
         except CheckoutError as error:
             raise WorkspaceError(f"could not check out {pr.head_sha[:7]}: {error}") from error
         yield Workspace(root, diff)
@@ -240,8 +238,7 @@ async def orchestrate(
     pr: PullRequestFacts,
     source: DiffSource,
     github_token: str,
-    *,
-    check_out: CheckOut | None = None,
+    check_out: CheckOut,
 ) -> FinderResult:
     """Run every harness's tasks in parallel and fold the results. The workspace is prepared once, and only if
     some harness needs it. When it cannot be, those harnesses' passes fail and the others still run."""
@@ -263,7 +260,7 @@ async def prepared_if_needed(
     pr: PullRequestFacts,
     source: DiffSource,
     github_token: str,
-    check_out: CheckOut | None,
+    check_out: CheckOut,
 ) -> AsyncIterator[Workspace | None]:
     if not any(harness.needs_workspace for harness, _ in plan):
         yield None

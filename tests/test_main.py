@@ -283,7 +283,7 @@ def review_with_claude(monkeypatch, tmp_path, *flags):
 
     claude = FakeClaude()
     monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: gh)
-    monkeypatch.setattr("sift.harness.checkout", fake_checkout)
+    monkeypatch.setattr("sift.backend.checkout", fake_checkout)
     env = {"GITHUB_TOKEN": "tok", "XDG_CACHE_HOME": str(tmp_path / "cache"), "PATH": "/bin", "GH_TOKEN": "g"}
     code = main(["review", PR, "--agent", "claude-code", *flags], env=env, agent_runner=claude)
     return code, gh, claude, checkouts, checkout_root

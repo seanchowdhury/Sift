@@ -16,6 +16,7 @@ from sift.domain import PullRequestFacts
 from sift.finder import MAX_FINDINGS_PER_PASS, candidate_from, instructions
 from sift.harness import (
     Charge,
+    CheckOut,
     DiffSource,
     Finder,
     FinderResult,
@@ -181,7 +182,9 @@ class CodingAgentHarness:
         return HarnessResult(task.name, tuple(candidates[: self.max_findings]), charge)
 
 
-def agent_finder(spec: AgentSpec, base_env: Mapping[str, str], runner: AgentRunner = subprocess_agent) -> Finder:
+def agent_finder(
+    spec: AgentSpec, base_env: Mapping[str, str], check_out: CheckOut, runner: AgentRunner = subprocess_agent
+) -> Finder:
     """A `Finder` that runs every planned task through the coding agent `spec` names."""
 
     async def find(
@@ -191,6 +194,6 @@ def agent_finder(spec: AgentSpec, base_env: Mapping[str, str], runner: AgentRunn
         harness = CodingAgentHarness(
             spec.start(model, base_env, runner), model, MAX_FINDINGS_PER_PASS[config.review.level]
         )
-        return await orchestrate([(harness, plan_tasks(config, hidden))], pr, source, github_token)
+        return await orchestrate([(harness, plan_tasks(config, hidden))], pr, source, github_token, check_out)
 
     return find

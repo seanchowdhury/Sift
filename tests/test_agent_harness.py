@@ -124,7 +124,6 @@ async def test_the_agent_finder_runs_every_task_in_one_checkout_and_charges_each
         entered.append((repository, sha, token))
         yield tmp_path
 
-    monkeypatch.setattr("sift.harness.checkout", checkout)
 
     class Source:
         def compare_diff(self, base, head):
@@ -143,7 +142,7 @@ async def test_the_agent_finder_runs_every_task_in_one_checkout_and_charges_each
         }
         return Completed(0, json.dumps(body), "")
 
-    find = agent_finder(CLAUDE_CODE, {}, runner)
+    find = agent_finder(CLAUDE_CODE, {}, checkout, runner)
     result = await find(PR, parse_config(None), (), Source(), "tok")
     assert entered == [("acme/widgets", "e" * 40, "tok")] and runs == [tmp_path, tmp_path]
     assert result.completed_passes == 2 and len(result.candidates) == 2

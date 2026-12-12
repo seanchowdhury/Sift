@@ -136,8 +136,12 @@ class NoDiff:
         raise AssertionError("PR-Agent reads the PR itself")
 
 
+def no_checkout(repo, sha, token):
+    raise AssertionError("PR-Agent needs no checkout")
+
+
 async def find(config, **kw):
-    return await pr_agent_finder(make_pr(), config, (), NoDiff(), "tok", **kw)
+    return await pr_agent_finder(make_pr(), config, (), NoDiff(), "tok", no_checkout, **kw)
 
 
 @sync

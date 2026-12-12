@@ -113,7 +113,7 @@ def orchestrator(
     *,
     runner: AgentRunner = subprocess_agent,
     pr_runner: Runner = subprocess_runner,
-    check_out: CheckOut | None = None,
+    check_out: CheckOut,
 ) -> Orchestrator:
     async def find(
         pr: PullRequestFacts, config: SiftConfig, plan: Plan, source: DiffSource, github_token: str, limit_usd: float
@@ -133,6 +133,6 @@ def orchestrator(
         )
         gate = asyncio.Semaphore(MAX_PARALLEL_TASKS)
         metered = [(MeteredHarness(h, pool, gate, a.agent.harness in CAPPED_HARNESSES), a.tasks) for a, h in harnesses]
-        return await orchestrate(metered, pr, source, github_token, check_out=check_out)
+        return await orchestrate(metered, pr, source, github_token, check_out)
 
     return find

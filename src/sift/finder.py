@@ -25,6 +25,7 @@ from sift.domain import Candidate, PullRequestFacts, Span
 from sift.harness import (
     CONCERNS,
     Charge,
+    CheckOut,
     DiffSource,
     FinderResult,
     HarnessResult,
@@ -286,6 +287,7 @@ async def pr_agent_finder(
     hidden: tuple[str, ...],
     source: DiffSource,
     github_token: str,
+    check_out: CheckOut,
     *,
     runner: Runner = subprocess_runner,
     base_env: Mapping[str, str] | None = None,
@@ -293,4 +295,4 @@ async def pr_agent_finder(
     """Run every planned task through PR-Agent in parallel and collect what they found. PR-Agent never reads
     the `hidden` files."""
     harness = PrAgentHarness.for_config(config, github_token, runner=runner, base_env=base_env)
-    return await orchestrate([(harness, plan_tasks(config, hidden))], pr, source, github_token)
+    return await orchestrate([(harness, plan_tasks(config, hidden))], pr, source, github_token, check_out)

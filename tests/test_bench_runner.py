@@ -116,3 +116,29 @@ def test_the_spend_cap_refuses_a_review_that_could_pass_the_limit_and_frees_unus
 
 def test_a_model_litellm_cannot_price_is_reported_before_anything_runs():
     assert unpriced({"anthropic/claude-sonnet-5-5", "nobody/no-such-model"}) == {"nobody/no-such-model"}
+
+
+@sync
+async def test_a_rerun_reviews_skipped_pairs_again_and_keeps_finished_ones(tmp_path, monkeypatch):
+    import benchmark.runner as runner
+
+    other = Case("repo#8", "https://github.com/o/repo/pull/8", ())
+
+    def outcome(case: Case, skipped: str | None) -> Outcome:
+        return Outcome(MAPPING.name, case.id, 1.0, None, skipped, (), {}, (), ())
+
+    for case, skipped in [(CASE, "the review is estimated at $0.58, over the $0.50 budget"), (other, None)]:
+        path = runner.outcome_path(tmp_path, MAPPING, case)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(outcome(case, skipped).to_json(), encoding="utf-8")
+    reviewed = []
+
+    async def review(mapping, case, token, budget_usd):
+        reviewed.append(case.id)
+        return outcome(case, None)
+
+    monkeypatch.setattr(runner, "review", review)
+    await runner.run_all([MAPPING], [CASE, other], tmp_path, "tok", 1.0, 1, SpendCap(5.0))
+    assert reviewed == [CASE.id]
+    saved = Outcome.from_json(runner.outcome_path(tmp_path, MAPPING, CASE).read_text(encoding="utf-8"))
+    assert saved.skipped is None

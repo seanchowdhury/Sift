@@ -18,7 +18,7 @@ def test_example_config_documents_every_option():
 
     documented = yaml.safe_load((ROOT / "examples" / ".sift.yml").read_text())
     defaults = parse_config(None)
-    for section in ("roles", "review", "scope", "approval", "budget", "check"):
+    for section in ("roles", "review", "scope", "approval", "budget", "check", "orchestrate", "context"):
         assert set(documented[section]) == set(vars(getattr(defaults, section))) - {"guidance"}, section
     assert config.DEFAULT_REUSE == documented["approval"]["reuse"]
 

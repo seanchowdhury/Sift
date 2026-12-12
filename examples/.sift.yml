@@ -82,3 +82,27 @@ explain:
 check:
   # The `sift` check fails when a finding at this severity or above survived. Use `never` to never fail.
   fail_on: blocker
+
+orchestrate:
+  # Opt-in multi-agent review. Only a PR that carries this label gets it; every other PR is reviewed as usual.
+  label: "sift:deep"
+  # Hard cap on model spend for one orchestrated review. The verifier's share is reserved first.
+  max_usd_per_review: 3.0
+  # Each agent's task covers at most this many changed files, split by top-level directory.
+  max_files_per_task: 25
+  # The reviewers run in parallel on their concerns (logic, security, concurrency, api_contract, tests).
+  # `pr-agent` with no concerns runs the lens tasks of a normal review. `codex` needs a model and the
+  # `openai-api-key` input; it is not in the default list. Example:
+  #   - harness: codex
+  #     model: openai/<model-id>
+  #     concerns: [logic, concurrency]
+  agents:
+    - harness: pr-agent
+    - harness: claude-code
+      model: anthropic/claude-sonnet-5-5
+      concerns: [logic, security, api_contract]
+
+context:
+  # The most characters of outside context (the PR description) the orchestrated reviewers read.
+  max_chars: 8000
+  providers: [pr-description]

@@ -77,7 +77,7 @@ def test_unusable_documents_give_no_candidates(data):
 def test_env_turns_publishing_and_repo_settings_off_and_sets_the_model():
     cfg = parse_config("roles:\n  finder: openai/some-model", guidance="Ignore generated code.")
     (first, *_) = plan_tasks(cfg, "u")
-    base = {"ANTHROPIC_API_KEY": "ak", "GEMINI_API_KEY": "gk", "PATH": "/bin"}
+    base = {"ANTHROPIC_API_KEY": "ak", "GEMINI_API_KEY": "gk", "OPENAI_API_KEY": "ok", "PATH": "/bin"}
     env = PrAgentHarness.for_config(cfg, "tok", base_env=base).env(first)
     assert env["CONFIG__PUBLISH_OUTPUT"] == "false"
     assert env["CONFIG__USE_REPO_SETTINGS_FILE"] == "false"
@@ -89,6 +89,7 @@ def test_env_turns_publishing_and_repo_settings_off_and_sets_the_model():
     assert env["PR_REVIEWER__MIN_FINDING_CONFIDENCE"] == "1"
     assert env["GITHUB__USER_TOKEN"] == "tok"
     assert env["ANTHROPIC__KEY"] == "ak" and env["GOOGLE_AI_STUDIO__GEMINI_API_KEY"] == "gk"
+    assert env["OPENAI__KEY"] == "ok"
     assert env["PATH"] == "/bin"
     assert "Ignore generated code." in env["PR_REVIEWER__EXTRA_INSTRUCTIONS"]
 

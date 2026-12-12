@@ -92,6 +92,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ARGS: ${{ steps.plan.outputs.args }}
           MAX_USD: ${{ inputs.max_usd || '31' }}
         # $ARGS is built above from mapping names and a number; word splitting is intended.

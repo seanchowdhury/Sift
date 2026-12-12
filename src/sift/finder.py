@@ -145,6 +145,8 @@ class PrAgentHarness:
             env["ANTHROPIC__KEY"] = self.base_env["ANTHROPIC_API_KEY"]
         if self.base_env.get("GEMINI_API_KEY"):
             env["GOOGLE_AI_STUDIO__GEMINI_API_KEY"] = self.base_env["GEMINI_API_KEY"]
+        if self.base_env.get("OPENAI_API_KEY"):
+            env["OPENAI__KEY"] = self.base_env["OPENAI_API_KEY"]
         return env
 
     async def review(self, task: ReviewTask) -> HarnessResult:

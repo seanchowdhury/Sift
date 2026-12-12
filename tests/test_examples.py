@@ -37,6 +37,7 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
     assert set(action["inputs"]) == {
         "anthropic-api-key",
         "gemini-api-key",
+        "openai-api-key",
         "app-id",
         "app-private-key",
         "github-token",
@@ -58,6 +59,7 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
         "SIFT_APPROVALS",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
         "SIFT_RECORD_PATH",
     }
 
@@ -89,3 +91,25 @@ def test_report_workflows_run_weekly_or_on_demand_with_read_only_permissions(pat
     (report,) = [s for s in workflow["jobs"]["report"]["steps"] if "sift report" in s.get("run", "")]
     assert report["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
     assert report["run"].endswith('>> "$GITHUB_STEP_SUMMARY"')
+
+
+def test_benchmark_review_step_gets_a_key_for_every_provider_its_mappings_use():
+    mappings = yaml.safe_load((ROOT / "benchmark" / "mappings.yml").read_text())["mappings"]
+    providers = {model.split("/")[0] for roles in mappings.values() for model in roles.values()}
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "benchmark.yml").read_text())
+    (review,) = [s for s in workflow["jobs"]["benchmark"]["steps"] if s.get("name") == "Review"]
+    keys = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
+    assert providers <= set(keys)
+    for provider in providers:
+        assert review["env"][keys[provider]] == f"${{{{ secrets.{keys[provider]} }}}}"
+
+
+def test_example_workflow_passes_a_key_for_each_supported_provider():
+    workflow = yaml.safe_load((ROOT / "examples" / "workflow.yml").read_text())
+    given = workflow["jobs"]["sift"]["steps"][0]["with"]
+    for name, secret in [
+        ("anthropic-api-key", "ANTHROPIC_API_KEY"),
+        ("gemini-api-key", "GEMINI_API_KEY"),
+        ("openai-api-key", "OPENAI_API_KEY"),
+    ]:
+        assert given[name] == f"${{{{ secrets.{secret} }}}}"

@@ -34,7 +34,7 @@ Without an App, Sift uses `GITHUB_TOKEN` and signs in as `github-actions[bot]`. 
 
 ### 2. Add model keys
 
-Add `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` as Actions secrets. The defaults use both. If you change `roles` to use one provider, you need only that key.
+Add `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` as Actions secrets. The defaults use both. If you change `roles` to use one provider, you need only that key. For OpenAI models, add `OPENAI_API_KEY` and pass it as `openai-api-key`, as the example workflow does.
 
 ### 3. Add the workflow
 
@@ -60,6 +60,7 @@ Comment `/sift review` on a PR to run a review now. It works on drafts and on PR
 export GITHUB_TOKEN=...        # a token that can read the repository
 export ANTHROPIC_API_KEY=...
 export GEMINI_API_KEY=...
+export OPENAI_API_KEY=...     # only for openai/ models
 sift --pr-url https://github.com/OWNER/REPO/pull/123 --dry-run
 ```
 
@@ -151,9 +152,9 @@ If submitting an approval fails, for example the token lacks permission, Sift sa
 
 ## Providers
 
-Models use [LiteLLM](https://docs.litellm.ai/) ids such as `anthropic/<model>` or `gemini/<model>`.
+Models use [LiteLLM](https://docs.litellm.ai/) ids such as `anthropic/<model>`, `gemini/<model>` or `openai/<model>`.
 
-- Anthropic and Gemini are the supported v1 providers. The benchmark has run Gemini mappings; a live review on a real PR with Gemini is still to do.
+- Anthropic, Gemini and OpenAI are the supported providers. The benchmark has run Gemini mappings; a live review on a real PR with Gemini or OpenAI is still to do.
 - Other LiteLLM providers should work but are untested.
 - The model ids in the examples are placeholders. Use ids your keys can call.
 

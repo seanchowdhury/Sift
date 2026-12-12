@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 
 from sift.domain import Candidate, Category, Confirmed, Rejected, RejectKind, Severity, Verdict, Verified
+from sift.explain import CONTEXT, VERIFIER_EXPLAIN, parse_explanation
 from sift.llm import BudgetExceeded, ModelClient
 
 log = logging.getLogger("sift")
@@ -58,7 +59,14 @@ def numbered_window(text: str, start: int, end: int, context: int = CONTEXT_LINE
     return "\n".join(f"{n:>{width}} | {lines[n - 1]}" for n in range(lo, hi + 1))
 
 
-def build_prompt(candidate: Candidate, file_text: str, guidance: str) -> str:
+MAX_VERIFIER_CONTEXT_CHARS = 2000
+
+
+def system_prompt(explain: bool) -> str:
+    return f"{SYSTEM}\n\n{VERIFIER_EXPLAIN}" if explain else SYSTEM
+
+
+def build_prompt(candidate: Candidate, file_text: str, guidance: str, context: str = "") -> str:
     span = candidate.span
     parts = [
         f"File: {span.path}",
@@ -68,6 +76,8 @@ def build_prompt(candidate: Candidate, file_text: str, guidance: str) -> str:
     ]
     if guidance:
         parts.append(RULES.format(guidance=guidance))
+    if context:
+        parts.append(CONTEXT.format(context=context[:MAX_VERIFIER_CONTEXT_CHARS]))
     return "\n\n".join(parts)
 
 
@@ -96,7 +106,7 @@ def cited_rule(answer: Mapping, guidance: str) -> str | None:
     return rule_names(guidance).get(name.casefold())
 
 
-def parse_verdict(answer: Mapping, file_text: str, guidance: str = "") -> Verdict:
+def parse_verdict(answer: Mapping, file_text: str, guidance: str = "", *, explain: bool = False) -> Verdict:
     reason = str(answer.get("reason") or "").strip()
     verdict = str(answer.get("verdict") or "").strip().lower()
     if verdict == "refuted":
@@ -124,6 +134,7 @@ def parse_verdict(answer: Mapping, file_text: str, guidance: str = "") -> Verdic
         evidence=evidence.strip(),
         reason=reason,
         rule=rule if category is Category.RULE else None,
+        explanation=parse_explanation(answer) if explain else None,
     )
 
 
@@ -135,8 +146,15 @@ async def verify_all(
     read_file: Callable[[str], str | None],
     reviewable: Collection[str],
     guidance: str = "",
+    explain: bool = False,
+    context: str = "",
 ) -> list[Verified]:
-    """Return one `Verified` per candidate, in order. Callers keep the `Confirmed` ones."""
+    """Return one `Verified` per candidate, in order. Callers keep the `Confirmed` ones.
+
+    With `explain`, the verifier also writes each confirmed finding in plain English, using `context` (what the
+    PR says it is for) to say why it matters."""
+    system = system_prompt(explain)
+    context = context if explain else ""
     semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
 
     async def one(candidate: Candidate) -> Verified:
@@ -157,12 +175,14 @@ async def verify_all(
             return reject("refuted", "the line is past the end of the file")
         async with semaphore:
             try:
-                answer = await client.complete_json("verifier", model, SYSTEM, build_prompt(candidate, text, guidance))
+                answer = await client.complete_json(
+                    "verifier", model, system, build_prompt(candidate, text, guidance, context)
+                )
             except BudgetExceeded as error:
                 return reject("budget", str(error))
             except Exception as error:
                 log.warning("verifier failed on %s: %s", span, error)
                 return reject("error", "the verifier call failed")
-        return Verified(candidate, parse_verdict(answer, text, guidance))
+        return Verified(candidate, parse_verdict(answer, text, guidance, explain=explain))
 
     return list(await asyncio.gather(*(one(c) for c in candidates)))

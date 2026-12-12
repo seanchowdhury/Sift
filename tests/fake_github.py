@@ -42,6 +42,7 @@ class FakeGitHub:
         self.minimize_fails = False
         self.minimized: list[tuple[str, str]] = []
         self.issue_comment_log: list[dict] = []
+        self.issues: dict[int, tuple[str, str]] = {}
         self._next_id = 100
 
     def _id(self) -> int:
@@ -50,6 +51,9 @@ class FakeGitHub:
 
     def pull_request(self, number):
         return self.pr
+
+    def issue(self, number):
+        return self.issues.get(number)
 
     def changed_files(self, number):
         return self.files
@@ -199,6 +203,8 @@ def verifier_by_title(intent: str = "new", **billing) -> FakeModel:
     def answer(model, system, user):
         if "how the newer state relates" in system:
             return {"intent": intent}
+        if "explain a pull request" in system:
+            return {"does": "It changes the widgets.", "why": "", "look": ""}
         title = user.split("Finding at lines ")[1].split(": ", 1)[1].split("\n")[0]
         line = user.split("Finding at lines ")[1].split("-")[0]
         return {

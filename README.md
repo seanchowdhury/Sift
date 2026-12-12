@@ -9,6 +9,7 @@ Most AI reviewers post too much. Sift posts less, and posts only what survived a
 - It merges duplicates, skips findings it already posted, and honors a 👎 from a maintainer as a dismissal.
 - On each push it rechecks its own earlier inline comments. A comment whose issue is fixed gets a short reply saying why, and its thread is resolved. Unfixed ones stay open, and approval waits for them. Each new review lists every finding still open, linked to its thread, and Sift collapses its older reviews, so the newest review is the only one to read.
 - Every major or blocker finding posts inline. Minor and nit findings fill the inline slots left under a cap (5 by default), and the rest go into a collapsed list.
+- Each finding leads with a plain-English version: what is wrong, what would happen, and why it matters, tied to what the PR description and its linked issues say the PR is for. The technical detail and suggested fix sit in a collapsed section. The newest review opens with what the PR does and why.
 - It posts one review per run and a `sift` check run.
 - It can approve a PR. That is off until an admin turns it on.
 
@@ -86,7 +87,7 @@ Every key is optional. Unknown keys are errors.
 | --- | --- | --- |
 | `roles.finder` | `anthropic/claude-sonnet-5-5` | Model that finds candidates. |
 | `roles.verifier` | `gemini/gemini-3.8-flash` | Model that checks each candidate. |
-| `roles.summarizer` | `gemini/gemini-3.8-flash` | Model that classifies a new push for approval reuse. |
+| `roles.summarizer` | `gemini/gemini-3.8-flash` | Model that writes the PR summary and classifies a new push for approval reuse. |
 | `review.level` | `standard` | `quick` is one finder pass, `standard` two, `deep` one per lens. |
 | `review.max_inline_findings` | `5` | Cap on inline comments. Major and blocker findings always post inline and use up slots first. Minor and nit findings get what is left. |
 | `review.min_severity` | `minor` | Lower findings never go inline. |
@@ -106,6 +107,8 @@ Every key is optional. Unknown keys are errors.
 | `approval.reuse` | `diff <= same_intent AND review = pass` | When an earlier approval survives a push. |
 | `budget.max_usd_per_review` | `1.0` | Spend cap for one review, finder included. Sift estimates the cost first and does not start a review over it. |
 | `budget.max_override_usd` | `10.0` | The most a `/sift review --budget N` comment can allow for one run. |
+| `explain.findings` | `true` | Lead each finding with a plain-English version and fold the technical detail. The verifier writes it in the call it already makes. |
+| `explain.summary` | `true` | Open the review with what the PR does and why. One summarizer call per review. |
 | `check.fail_on` | `blocker` | The check fails at this severity or above. `never` disables failing. |
 
 Lockfiles, build output, minified files and generated code are always ignored. Workflows, `.github/actions`, `CODEOWNERS`, `.sift.yml`, `REVIEW.md` and `.pr_agent.toml` are always protected from approval.

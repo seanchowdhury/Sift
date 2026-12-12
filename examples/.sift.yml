@@ -11,7 +11,8 @@ roles:
   finder: anthropic/claude-sonnet-5-5
   # Checks each candidate against the real code. A different vendor from the finder avoids shared blind spots.
   verifier: gemini/gemini-3.8-flash
-  # Classifies a new push when deciding whether an earlier approval still holds.
+  # Writes the plain-English PR summary, and classifies a new push when deciding whether an earlier
+  # approval still holds.
   summarizer: gemini/gemini-3.8-flash
 
 review:
@@ -69,6 +70,14 @@ budget:
   # reviewing, and someone with write access can comment `/sift review --budget 4` to allow more
   # for that one run. This is the most such a comment can allow.
   max_override_usd: 10.0
+
+explain:
+  # Lead each finding with a plain-English version: what is wrong, what would happen, and why it matters.
+  # The technical detail moves into a collapsed section. The verifier writes it in the call it already makes.
+  findings: true
+  # Start the review with what the PR does and why, in plain English. One call to the summarizer model.
+  # Both use the PR description and the issues it links ("Fixes #12") as context.
+  summary: true
 
 check:
   # The `sift` check fails when a finding at this severity or above survived. Use `never` to never fail.

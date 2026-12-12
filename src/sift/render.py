@@ -19,7 +19,7 @@ from sift.approval import (
     approval_marker,
     withdrawn_marker,
 )
-from sift.domain import Coverage, Finding, Severity, Span, Triage
+from sift.domain import Coverage, Finding, PrSummary, Severity, Span, Triage
 from sift.triage import fingerprint_marker
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -87,19 +87,49 @@ def _title(finding: Finding) -> str:
     return title.replace(RULE_LABEL, "Rule\\:", 1) if title.startswith(RULE_LABEL) else title
 
 
-def finding_text(finding: Finding, *, dismissible: bool) -> str:
+def _technical(finding: Finding) -> str:
     candidate = finding.candidate
-    parts = [f"**{_badge(finding.severity)}** · {_title(finding)}", clean(candidate.body)]
+    parts = [clean(candidate.body)]
     if candidate.suggestion:
         fence = _fence(candidate.suggestion)
-        parts.append(
-            f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
-            f"\n{fence}\n</details>"
-        )
+        parts.append(f"Suggested change:\n\n{fence}\n{clean(candidate.suggestion)}\n{fence}")
+    return "\n\n".join(parts)
+
+
+def finding_text(finding: Finding, *, dismissible: bool) -> str:
+    """With an explanation, the plain version leads and the technical detail folds away. Without one (explain off,
+    or the verifier gave none), the technical text shows as before, with the suggestion folded."""
+    candidate = finding.candidate
+    parts = [f"**{_badge(finding.severity)}** · {_title(finding)}"]
+    plain = finding.confirmed.explanation
+    if plain:
+        parts += [
+            clean(plain.problem),
+            f"**What could happen:** {clean(plain.scenario)}",
+            f"**Why it matters:** {clean(plain.impact)}",
+            f"<details><summary>Technical detail</summary>\n\n{_technical(finding)}\n</details>",
+        ]
+    else:
+        parts.append(clean(candidate.body))
+        if candidate.suggestion:
+            fence = _fence(candidate.suggestion)
+            parts.append(
+                f"<details><summary>Suggested change</summary>\n\n{fence}\n{clean(candidate.suggestion)}"
+                f"\n{fence}\n</details>"
+            )
     found_by = ", ".join((candidate.lens, *finding.also_found_by))
     hint = " React with 👎 to dismiss this finding." if dismissible else ""
     parts.append(f"<sub>Found by: {found_by}.{hint}</sub>")
     return "\n\n".join(parts)
+
+
+def summary_text(summary: PrSummary) -> str:
+    lines = [f"**What this PR does:** {clean(summary.does)}"]
+    if summary.why:
+        lines.append(f"**Why:** {clean(summary.why)}")
+    if summary.look:
+        lines.append(f"**Where to look:** {clean(summary.look)}")
+    return "\n\n".join(lines)
 
 
 def inline_comment(finding: Finding, visible: frozenset[int]) -> InlineComment | None:
@@ -160,6 +190,7 @@ def render_review(
     earlier_open: Sequence[str] = (),
     mechanical: int = 0,
     unpriced: Sequence[str] = (),
+    summary: PrSummary | None = None,
 ) -> RenderedReview:
     """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
 
@@ -167,7 +198,7 @@ def render_review(
     `earlier_open` holds one markdown line per earlier finding that still counts, so this review shows the whole
     current state and Sift can hide its older reviews. `mechanical` counts files left out because they were only
     renamed or changed only in whitespace. `unpriced` names models with no known price, whose cost neither the
-    estimate nor the budget counted.
+    estimate nor the budget counted. `summary` is the plain-English account of the PR that opens the review.
     """
     comments: list[InlineComment] = []
     outside: list[Finding] = []
@@ -192,7 +223,7 @@ def render_review(
         )
     else:
         headline = f"Sift reviewed {files_reviewed} file(s) and found nothing worth a comment."
-    sections = [headline]
+    sections = [summary_text(summary), headline] if summary else [headline]
 
     if outside:
         sections.append(

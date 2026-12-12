@@ -427,8 +427,9 @@ def test_the_record_of_a_reviewed_run_counts_findings_per_role_tokens_and_cost(m
     assert dict(record.usage) == {
         "finder": RoleUsage(ROLES.finder, 2, 1000, 200, 0.05),
         "verifier": RoleUsage(ROLES.verifier, 4, 400, 40, 0.04),
+        "summarizer": RoleUsage(ROLES.summarizer, 1, 100, 10, 0.01),
     }
-    assert record.total_usd == 0.09
+    assert record.total_usd == 0.10
     assert (record.approval_mode, record.approval_action, record.check_conclusion) == ("off", "none", "failure")
     assert (record.dry_run, len(gh.created)) == (False, 1)
 
@@ -451,13 +452,13 @@ def test_the_intent_check_is_billed_to_the_summarizer_and_an_identical_diff_is_n
     gh = approved_world()
     gh.diffs = {(BASE, OLD_HEAD): "+a", (BASE, NEW_HEAD): "+a\n+b", (OLD_HEAD, NEW_HEAD): "+b"}
     record = record_of(gh, [], mode=Mode.ON, factory=billed(intent="same_intent"))
-    assert record.usage["summarizer"] == RoleUsage(ROLES.summarizer, 1, 100, 10, 0.01)
+    assert record.usage["summarizer"] == RoleUsage(ROLES.summarizer, 2, 200, 20, 0.02)  # the PR summary and intent
     assert record.approval_action == "keep"
 
     gh = approved_world()
     same = "index 1..2\n+a"
     gh.diffs = {(BASE, OLD_HEAD): same, (BASE, NEW_HEAD): same.replace("1..2", "3..4")}
-    assert "summarizer" not in record_of(gh, [], mode=Mode.ON).usage
+    assert record_of(gh, [], mode=Mode.ON).usage["summarizer"].calls == 1  # the PR summary only
 
 
 def test_a_skipped_run_still_leaves_a_record_with_the_reason_and_no_cost():

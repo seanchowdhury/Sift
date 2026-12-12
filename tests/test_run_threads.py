@@ -100,7 +100,7 @@ def test_the_recheck_is_billed_to_the_verifier_role():
     model = recheck_model()
     model.roles.clear()
     push(gh, head=NEW_HEAD, text=FIXED_SOURCE, model=model)
-    assert model.roles == ["verifier"] and rechecks(model) == 1
+    assert model.roles == ["verifier", "summarizer"] and rechecks(model) == 1
 
 
 def test_a_finding_the_model_is_unsure_about_stays_open_and_blocks_approval():

@@ -124,6 +124,14 @@ class BudgetConfig:
 
 
 @dataclass(frozen=True)
+class ExplainConfig:
+    """Plain-English layers: on each finding (from the verifier's call) and a PR summary (one summarizer call)."""
+
+    findings: bool = True
+    summary: bool = True
+
+
+@dataclass(frozen=True)
 class CheckConfig:
     fail_on: Severity | None = Severity.BLOCKER
 
@@ -136,6 +144,7 @@ class SiftConfig:
     approval: ApprovalPolicy = field(default_factory=ApprovalPolicy)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     check: CheckConfig = field(default_factory=CheckConfig)
+    explain: ExplainConfig = field(default_factory=ExplainConfig)
     guidance: str = ""
 
 
@@ -288,6 +297,14 @@ def _parse_check(raw: Mapping[str, Any]) -> CheckConfig:
     return CheckConfig(fail_on=None if fail_on == "never" else _severity(fail_on, "check.fail_on"))
 
 
+def _parse_explain(raw: Mapping[str, Any]) -> ExplainConfig:
+    s = _section(raw, "explain", {"findings", "summary"})
+    return ExplainConfig(
+        findings=_bool(s.get("findings", True), "explain.findings"),
+        summary=_bool(s.get("summary", True), "explain.summary"),
+    )
+
+
 def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
     """Parse `.sift.yml` text. Missing or empty text gives the defaults.
 
@@ -300,7 +317,7 @@ def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
     raw = {} if raw is None else raw
     if not isinstance(raw, dict):
         raise ConfigError(f"{CONFIG_PATH} must be a mapping")
-    unknown = set(raw) - {"version", "roles", "review", "scope", "approval", "budget", "check"}
+    unknown = set(raw) - {"version", "roles", "review", "scope", "approval", "budget", "check", "explain"}
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(sorted(map(str, unknown)))}")
     if raw.get("version", 1) != 1:
@@ -312,5 +329,6 @@ def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
         approval=_parse_approval(raw),
         budget=_parse_budget(raw),
         check=_parse_check(raw),
+        explain=_parse_explain(raw),
         guidance=_HTML_COMMENT.sub("", guidance or "").strip(),
     )

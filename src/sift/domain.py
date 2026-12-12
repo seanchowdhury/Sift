@@ -85,6 +85,25 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class Explanation:
+    """A finding in everyday words, for a reader who doesn't know the code: the problem, a concrete
+    "what would happen", and why it matters to users or the business."""
+
+    problem: str
+    scenario: str
+    impact: str
+
+
+@dataclass(frozen=True)
+class PrSummary:
+    """A PR in everyday words: what it does, why, and where to look. `why` and `look` may be empty."""
+
+    does: str
+    why: str = ""
+    look: str = ""
+
+
+@dataclass(frozen=True)
 class Confirmed:
     severity: Severity
     category: Category
@@ -92,6 +111,7 @@ class Confirmed:
     evidence: str
     reason: str
     rule: str | None = None
+    explanation: Explanation | None = None
 
 
 RejectKind = Literal["refuted", "unsure", "out_of_scope", "error", "budget"]
@@ -178,6 +198,8 @@ class PullRequestFacts:
     additions: int
     deletions: int
     url: str
+    title: str = ""
+    body: str = ""
 
     @property
     def is_fork(self) -> bool:

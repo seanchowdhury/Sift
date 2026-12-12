@@ -9,9 +9,11 @@ event (pull_request | issue_comment "/sift review")
   -> load      .sift.yml + REVIEW.md from the BASE branch, approval mode from SIFT_APPROVALS
   -> scope     skip drafts, bots, forks, ignored and generated files
   -> find      one harness task per lens group (PR-Agent `review`), plus a `rules` pass when REVIEW.md exists; publishing off
-  -> verify    one verifier call per candidate; evidence quote must exist in the file
+  -> context   the PR description and the issues it links, for the plain-English layer
+  -> verify    one verifier call per candidate; evidence quote must exist in the file; plain-English version when explain.findings
   -> triage    merge duplicates, drop repeats of earlier Sift comments and 👎 ones, rank, cap
   -> threads   recheck Sift's earlier inline threads; resolve the fixed ones, reopen the ones that came back
+  -> summary   one summarizer call for what the PR does and why, when explain.summary
   -> approve   policy check; on a new push, stateless reuse check of an earlier Sift approval
   -> publish   one GitHub review (inline findings + collapsed summary) and a `sift` check run
 ```
@@ -162,6 +164,8 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 | `finder.py` | `PrAgentHarness`: PR-Agent subprocess, env, JSON parse into `Candidate` | boundary |
 | `llm.py` | LiteLLM calls, JSON extraction, per-review budget | boundary |
 | `verify.py` | verifier prompt and verdict parse into `Verdict` | prompt + parse pure |
+| `context.py` | `ContextProvider` seam; `PrDescription` reads the PR text and linked issues | boundary |
+| `explain.py` | plain-English prompts, the explanation parse, and the PR summary call | prompt + parse pure |
 | `triage.py` | dedupe, fingerprints, rank, cap | yes |
 | `threads.py` | earlier Sift threads: recheck prompt and parse, the plan to resolve, reopen or keep | yes |
 | `approval.py` | policy, reuse rule, intent prompt, `decide` | yes except the intent call |

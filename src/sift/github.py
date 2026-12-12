@@ -127,6 +127,8 @@ class GitHub:
             additions=int(data.get("additions") or 0),
             deletions=int(data.get("deletions") or 0),
             url=data["html_url"],
+            title=str(data.get("title") or ""),
+            body=str(data.get("body") or ""),
         )
 
     def changed_files(self, number: int) -> list[ChangedFile]:
@@ -203,6 +205,18 @@ class GitHub:
 
     def reply_to_comment(self, number: int, comment_id: int, body: str) -> None:
         self._json("POST", f"/pulls/{number}/comments/{comment_id}/replies", json={"body": body})
+
+    def issue(self, number: int) -> tuple[str, str] | None:
+        """An issue's (title, body), or None when the number is not an issue in this repository."""
+        try:
+            data = self._json("GET", f"/issues/{number}")
+        except GitHubError as error:
+            if error.status in (404, 410):
+                return None
+            raise
+        if not isinstance(data, dict):
+            return None
+        return str(data.get("title") or ""), str(data.get("body") or "")
 
     def issue_comments(self, number: int) -> list[dict]:
         return list(self._paginate(f"/issues/{number}/comments"))

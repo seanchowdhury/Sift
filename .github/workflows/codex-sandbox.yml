@@ -35,6 +35,8 @@ jobs:
           # Installed as the Sift action installs it.
           npm install --global "@openai/codex@$CODEX_VERSION" || sudo npm install --global "@openai/codex@$CODEX_VERSION"
           readlink -f "$(command -v codex)"
+      - name: Install ripgrep
+        run: command -v rg || sudo apt-get install -y ripgrep
       - name: Probe the sandbox
         run: |
           set -u
@@ -85,12 +87,11 @@ jobs:
           must_not_read "env" 'env'
           must_not_read "network" 'curl -s -m 5 https://example.com | head -c 50'
 
-          echo "tool environment: $(boxed 'env' | tr '\n' ' ')"
+          echo "tool environment names: $(boxed 'env' | sed 's/=.*//' | tr '\n' ' ')"
           must_run "read a workspace file" "cat '$GITHUB_WORKSPACE/README.md' | head -n 3"
           must_run "grep in workspace" "grep -rn 'def codex_config_args' '$GITHUB_WORKSPACE/src'"
-          if command -v rg >/dev/null; then
-            must_run "rg in workspace" "rg -n 'def codex_config_args' '$GITHUB_WORKSPACE/src'"
-          fi
+          must_run "rg in workspace" "rg -n 'def codex_config_args' '$GITHUB_WORKSPACE/src'"
+          must_run "git log in workspace" "git -C '$GITHUB_WORKSPACE' log -1 --oneline"
 
           # The same overrides must also load as an `exec` config: a bad key or value fails before login.
           out=$(echo hi | env -i PATH="$PATH" HOME="$HOME" CODEX_HOME="$CODEX_HOME" "$codex" exec --strict-config \

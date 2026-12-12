@@ -201,4 +201,4 @@ def test_this_repositorys_review_md_gives_rules_and_hides_its_examples():
     assert "## Third-party actions are pinned" in guidance
     assert "Aggregates" not in guidance and "<!--" not in guidance
     names = set(rule_names(guidance).values())
-    assert len(names) == 13 and "Jobs have a timeout" in names and "Python" not in names
+    assert len(names) == 14 and "Jobs have a timeout" in names and "Python" not in names

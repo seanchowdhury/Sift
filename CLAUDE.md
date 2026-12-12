@@ -18,6 +18,8 @@ Skip reflect only for a one-line answer or when the user says to skip it.
 
 Read `REVIEW.md` and check your new code against each rule. Sift's own review applies those rules to every PR here, and agents keep breaking the same few, such as blocking GitHub calls inside async code, broad excepts that only log, and model or GitHub JSON used without an `isinstance` check.
 
+Then check the PR is still open with `gh pr view <n> --json state`. If it has merged, the new commits will not reach main through it, so open a new PR for them.
+
 ## Testing a Sift change live (only when asked)
 
 Do this only when the user asks for a live test. It is not part of the normal flow for a PR.
@@ -53,3 +55,5 @@ Keep `".[dev]"` quoted. In zsh, an unquoted `$dir[dev]` reads as an array index.
 
 1. When a change adds a provider or new models, call PR-Agent once on each new model with an invalid key and `CONFIG__NUM_RETRIES=0`, as the finder does. Any error other than an authentication error is a bug to fix first. A request parameter one model accepts, another can reject, so checking the cheapest model is not enough.
 2. Run each new mapping with `--limit 1` before the full run (a workflow dispatch with `limit` set to 1). The `benchmark:smoke` label runs only `sonnet-opus`. A missing key, an account with no credits or a low rate limit then costs cents instead of a full run.
+3. In those smoke results, check that each mapping ran what its name says. Count the finder calls per PR in its result files (`cost` rows whose role starts with `finder`), for example 4 PR-Agent passes for a deep mapping. A mapping that silently falls back to the defaults otherwise costs a full run before anyone notices.
+4. Set `max_usd` to at least 1.5 times the estimate, and never below the number of reviews running at once times each review's cap. The runner reserves a review's whole cap while it runs, so a lower limit stops reviews before the estimate is spent.

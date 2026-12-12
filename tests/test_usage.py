@@ -37,6 +37,7 @@ def test_the_json_is_plain_data_a_person_can_read():
         "prompt_tokens": 1000,
         "completion_tokens": 200,
         "usd": 0.05,
+        "billing": "api",
     }
     assert data["incomplete"] == [] and data["rejected"] == {"refuted": 2}
 
@@ -165,3 +166,43 @@ def test_thread_counts_survive_a_round_trip_and_must_be_integers():
     data["threads_resolved"] = "2"
     with pytest.raises(RecordError):
         RunRecord.from_json(json.dumps(data))
+
+
+def test_a_record_written_before_billing_existed_parses_as_api_billing():
+    data = json.loads(make_record().to_json())
+    del data["subscription_usd"]
+    for row in data["usage"].values():
+        del row["billing"]
+    record = RunRecord.from_json(json.dumps(data))
+    assert record.subscription_usd == 0 and {u.billing for u in record.usage.values()} == {"api"}
+
+
+def test_a_usage_row_survives_a_round_trip_and_its_billing_must_be_a_known_kind():
+    record = make_record(
+        usage={"finder:claude-sonnet-5-5/subscription": RoleUsage("claude-sonnet-5-5", 1, 5, 5, 0.25, "subscription")},
+        subscription_usd=0.25,
+        total_usd=0.0,
+    )
+    assert RunRecord.from_json(record.to_json()) == record
+    data = json.loads(record.to_json())
+    data["usage"]["finder:claude-sonnet-5-5/subscription"]["billing"] = "free"
+    with pytest.raises(RecordError):
+        RunRecord.from_json(json.dumps(data))
+    data["usage"] = {"janitor": {"model": "m", "calls": 1, "prompt_tokens": 0, "completion_tokens": 0, "usd": 0}}
+    with pytest.raises(RecordError, match="unknown roles"):
+        RunRecord.from_json(json.dumps(data))
+
+
+def test_a_record_keeps_real_and_notional_spend_apart():
+    record = build_record(
+        **STAMPS,
+        usage={
+            "finder": RoleUsage("a", 1, 0, 0, 0.5, "subscription"),
+            "verifier": RoleUsage("b", 1, 0, 0, 0.25, "api"),
+        },
+    )
+    assert (record.total_usd, record.subscription_usd) == (0.25, 0.5)
+    summary = render_summary(record)
+    assert "Total cost: $0.2500" in summary and "Subscription cost (*): $0.5000" in summary
+    assert "| finder | a | 1 | 0 | 0 | $0.5000* |" in summary
+    assert "Subscription cost" not in render_summary(make_record())

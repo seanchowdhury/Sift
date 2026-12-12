@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import make_candidate, make_file, make_finding, make_pr, make_triage, sync
-from fake_github import BOT, FakeGitHub, finder_returning, source_file, verifier_by_title
+from fake_github import BOT, FakeGitHub, backend_of, finder_returning, source_file, verifier_by_title
 from fakes import FakeModel
 
 from sift.approval import Mode, Nothing
@@ -136,8 +136,10 @@ def review_with(config: str = ""):
         gh,
         Trigger(7, manual=False),
         Settings(mode=Mode.OFF, bot_login=BOT, github_token="tok"),
-        model_factory=lambda budget: model,
-        find=finder_returning([make_candidate("app/db.py", 5, title="major issue 5", body="Wording5 term5")]),
+        backend_of(
+            lambda budget: model,
+            finder_returning([make_candidate("app/db.py", 5, title="major issue 5", body="Wording5 term5")]),
+        ),
     )
     (review,) = gh.created
     return review, model
@@ -173,8 +175,7 @@ def test_a_failed_summary_call_still_posts_the_review():
         gh,
         Trigger(7, manual=False),
         Settings(mode=Mode.OFF, bot_login=BOT, github_token="tok"),
-        model_factory=lambda budget: model,
-        find=finder_returning([]),
+        backend_of(lambda budget: model, finder_returning([])),
     )
     (review,) = gh.created
     assert review["body"].startswith("Sift reviewed 1 file(s)")

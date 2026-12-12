@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from fakes import FakeModel
 
+from sift.backend import Backend
+from sift.config import parse_config
 from sift.github import GitHubError
-from sift.harness import FinderResult
+from sift.harness import Charge, FinderResult
 
 BOT = "sift-app[bot]"
 HEAD = "e" * 40
@@ -189,11 +191,21 @@ class FakeGitHub:
         return review_id
 
 
-def finder_returning(candidates, **result_args):
-    async def find(pr_url, cfg, token, hidden=()):
-        return FinderResult(candidates=tuple(candidates), **result_args)
+FINDER_MODEL = parse_config(None).roles.finder
+
+
+def finder_returning(candidates, *, prompt_tokens=0, completion_tokens=0, usd=0.0, model=FINDER_MODEL, **result_args):
+    """A finder that finds `candidates`. Given tokens, it also reports one pass that spent them."""
+    charges = (Charge("pr-agent", model, prompt_tokens, completion_tokens, usd, "api"),) if prompt_tokens else ()
+
+    async def find(pr, cfg, hidden, source, token):
+        return FinderResult(candidates=tuple(candidates), charges=charges, **result_args)
 
     return find
+
+
+def backend_of(model_factory, finder, billing="api") -> Backend:
+    return Backend("test", model_factory, finder, billing)
 
 
 def verifier_by_title(intent: str = "new", **billing) -> FakeModel:

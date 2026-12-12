@@ -145,3 +145,28 @@ async def test_verifier_calls_name_the_verifier_role():
     model = fixed(GOOD)
     await run_verify([make_candidate(start=5)], model)
     assert model.roles == ["verifier"]
+
+
+@sync
+async def test_an_unreadable_related_file_turns_a_missing_quote_into_a_verifier_error():
+    from dataclasses import replace
+
+    from sift.domain import Span
+    from sift.github import GitHubError
+
+    def read(path):
+        if path == "lib.py":
+            raise GitHubError(502, "bad gateway")
+        return FILE
+
+    candidate = replace(make_candidate(start=5), related=(Span("lib.py", 1, 1),))
+    missing = {**GOOD, "evidence": "only in lib.py"}
+    for answer, kind in [(missing, "error"), (GOOD, None)]:
+        results = await verify_all(
+            [candidate], model="v/m", client=fixed(answer), read_file=read, reviewable={"app/db.py"}
+        )
+        verdict = results[0].verdict
+        if kind:
+            assert isinstance(verdict, Rejected) and verdict.kind == kind and "lib.py" in verdict.reason
+        else:
+            assert isinstance(verdict, Confirmed)

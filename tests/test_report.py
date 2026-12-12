@@ -106,9 +106,18 @@ def test_the_rendered_report_shows_totals_roles_approvals_and_pull_requests():
     text = render_report(aggregate(week_of_runs()), repository=REPO, days=7)
     assert "## Sift usage for acme/widgets, last 7 days" in text
     assert "| Runs | 5 |" in text and "| PRs reviewed | 2 |" in text and "| Total cost | $0.3800 |" in text
-    assert "| finder | fm | 6 | 3,000 | 600 | $0.3500 |" in text
+    assert "| finder | fm | api | 6 | 3,000 | 600 | $0.3500 |" in text
     assert "| would_approve | 1 |" in text
     assert "| #7 | 2 | 3 | $0.1800 | approve |" in text
+    assert "API-equivalent" not in text
+
+
+def test_the_report_shows_notional_subscription_spend_apart_from_real_spend():
+    records = [make_record(total_usd=0.1, subscription_usd=0.25), make_record(total_usd=0.1)]
+    text = render_report(aggregate(records), repository=REPO, days=7)
+    assert "| Total cost | $0.2000 |" in text
+    assert "| Subscription cost, not billed | $0.2500 |" in text
+    assert "Subscription cost" not in render_report(aggregate([make_record()]), repository=REPO, days=7)
 
 
 def test_bad_records_are_named_in_the_report_and_an_empty_week_says_so():
@@ -251,5 +260,5 @@ def test_the_report_command_rejects_bad_arguments(argv, capsys):
 
 
 def test_the_report_command_needs_a_token(capsys):
-    assert main(["report", "--repo", REPO], env={}) == 2
-    assert "GITHUB_TOKEN" in capsys.readouterr().err
+    assert main(["report", "--repo", REPO], env={}, token_lookup=lambda: None) == 2
+    assert "GITHUB_TOKEN is not set and `gh auth token` gave no token" in capsys.readouterr().err

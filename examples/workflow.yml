@@ -3,7 +3,8 @@ name: Sift
 
 on:
   pull_request:
-    types: [opened, synchronize, ready_for_review, reopened]
+    # `labeled` lets the `sift:deep` label start an orchestrated review on a PR that is already open.
+    types: [opened, synchronize, ready_for_review, reopened, labeled]
   issue_comment:
     types: [created]
 
@@ -19,6 +20,7 @@ jobs:
     # Fork PRs never get secrets, so Sift skips them. A `/sift review` comment runs a review on demand.
     if: >-
       (github.event_name == 'pull_request' &&
+       (github.event.action != 'labeled' || github.event.label.name == 'sift:deep') &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
@@ -33,6 +35,9 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          # Optional: install the coding agent CLIs that orchestrated reviews (`sift:deep`) run. List the
+          # ones your `orchestrate.agents` use: `claude-code`, `codex` or both. Each needs its API key above.
+          agents: ''
           # Optional: sign in as a GitHub App so Sift can approve and never approves its own PRs.
           app-id: ${{ vars.SIFT_APP_ID }}
           app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}

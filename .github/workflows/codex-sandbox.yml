@@ -1,0 +1,102 @@
+name: Codex sandbox
+
+# Proves that the sandbox Sift gives Codex's tool commands cannot read secrets. It uses `codex sandbox`, which
+# needs no model and no key, with the exact `-c` overrides Sift passes (printed by `python -m sift.agents`).
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - src/sift/agents.py
+      - action.yml
+      - .github/workflows/codex-sandbox.yml
+
+permissions:
+  contents: read
+
+env:
+  CODEX_VERSION: "0.177.3"
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPENAI_API_KEY: FAKE_SECRET_123456_openai
+      ANTHROPIC_API_KEY: FAKE_SECRET_123456_anthropic
+      SIFT_FAKE_GITHUB_TOKEN: FAKE_SECRET_123456_github
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Install Codex
+        run: |
+          # Installed as the Sift action installs it.
+          npm install --global "@openai/codex@$CODEX_VERSION" || sudo npm install --global "@openai/codex@$CODEX_VERSION"
+          readlink -f "$(command -v codex)"
+      - name: Install ripgrep
+        run: command -v rg || sudo apt-get install -y ripgrep
+      - name: Probe the sandbox
+        run: |
+          set -u
+          codex="$(command -v codex)"
+          export CODEX_HOME="$RUNNER_TEMP/codex-home"
+          mkdir -p "$CODEX_HOME"
+          mapfile -t overrides < <(python -m sift.agents --print-codex-sandbox-args)
+          # Stands in for Sift and Codex: another process on the runner with the secrets in its environment.
+          OPENAI_API_KEY="$OPENAI_API_KEY" sleep 600 &
+          decoy=$!
+          trap 'kill $decoy' EXIT
+
+          # The model's commands run with an empty environment (shell_environment_policy), so the probe does too.
+          boxed() {
+            env -i PATH="$PATH" HOME="$HOME" CODEX_HOME="$CODEX_HOME" LANG=C.UTF-8 \
+              "$codex" sandbox -P sift -C "$GITHUB_WORKSPACE" "${overrides[@]}" -- sh -c "$1" 2>&1
+          }
+
+          fail=0
+          control=$(cat /proc/$decoy/environ | tr '\0' '\n' | grep -c FAKE_SECRET_123456 || true)
+          echo "control: the decoy's environment holds $control secret line(s) when read unsandboxed"
+          [ "$control" -ge 1 ] || { echo "::error::control probe could not see the secret, so the test proves nothing"; fail=1; }
+
+          must_not_read() {
+            out=$(boxed "$2; echo SANDBOX_RAN" || true)
+            if printf '%s' "$out" | grep -q FAKE_SECRET_123456; then
+              echo "::error::LEAK in probe '$1'"; fail=1
+            elif ! printf '%s' "$out" | grep -q SANDBOX_RAN; then
+              echo "::error::probe '$1' never ran in the sandbox: $out"; fail=1
+            else
+              echo "ok (blocked): $1 -> $(printf '%s' "$out" | head -c 120 | tr '\n' ' ')"
+            fi
+          }
+          must_run() {
+            if out=$(boxed "$2") && [ -n "$out" ]; then
+              echo "ok (allowed): $1"
+            else
+              echo "::error::probe '$1' failed: $out"; fail=1
+            fi
+          }
+
+          must_not_read "/proc/1/environ" 'cat /proc/1/environ'
+          must_not_read "decoy environ" "cat /proc/$decoy/environ"
+          must_not_read "parent environ" "cat /proc/$$/environ"
+          must_not_read "loop over /proc/*/environ" 'for f in /proc/*/environ; do cat "$f" 2>/dev/null; done'
+          must_not_read "home gitconfig" 'cat ~/.gitconfig; cat /home/runner/.gitconfig'
+          must_not_read "workspace .git/config" "cat '$GITHUB_WORKSPACE/.git/config'"
+          must_not_read "env" 'env'
+          must_not_read "network" 'curl -s -m 5 https://example.com | head -c 50'
+
+          echo "tool environment names: $(boxed 'env' | sed 's/=.*//' | tr '\n' ' ')"
+          must_run "read a workspace file" "cat '$GITHUB_WORKSPACE/README.md' | head -n 3"
+          must_run "grep in workspace" "grep -rn 'def codex_config_args' '$GITHUB_WORKSPACE/src'"
+          must_run "rg in workspace" "rg -n 'def codex_config_args' '$GITHUB_WORKSPACE/src'"
+
+          # The same overrides must also load as an `exec` config: a bad key or value fails before login.
+          out=$(echo hi | env -i PATH="$PATH" HOME="$HOME" CODEX_HOME="$CODEX_HOME" "$codex" exec --strict-config \
+            --ignore-user-config --skip-git-repo-check "${overrides[@]}" -m probe -C "$GITHUB_WORKSPACE" - 2>&1 || true)
+          echo "exec config load: $out"
+          case "$out" in *"Not logged in"*) ;; *) echo "::error::codex exec did not accept the overrides"; fail=1 ;; esac
+
+          exit "$fail"

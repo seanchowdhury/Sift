@@ -1,0 +1,37 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "num_turns": 3,
+  "stop_reason": "tool_use",
+  "terminal_reason": "completed",
+  "total_cost_usd": 0.00106119,
+  "result": "{\"issues\": [{\"relevant_file\": \"CHECKOUT/app/db.py\", \"start_line\": 41, \"end_line\": 43, \"issue_header\": \"SQL injection\", \"issue_content\": \"The query is built with an f-string from request data.\", \"confidence\": 8, \"improved_code\": \"cursor.execute(\\\"select * from t where id=%s\\\", (uid,))\"}]}",
+  "structured_output": {
+    "issues": [
+      {
+        "relevant_file": "CHECKOUT/app/db.py",
+        "start_line": 41,
+        "end_line": 43,
+        "issue_header": "SQL injection",
+        "issue_content": "The query is built with an f-string from request data.",
+        "confidence": 8,
+        "improved_code": "cursor.execute(\"select * from t where id=%s\", (uid,))"
+      }
+    ]
+  },
+  "usage": {
+    "input_tokens": 4,
+    "cache_creation_input_tokens": 3914,
+    "cache_read_input_tokens": 3799,
+    "output_tokens": 480
+  },
+  "modelUsage": {
+    "claude-haiku-5-5": {
+      "inputTokens": 4,
+      "outputTokens": 480,
+      "costUSD": 0.00106119,
+      "costBasis": "list"
+    }
+  }
+}

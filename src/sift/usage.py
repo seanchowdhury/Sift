@@ -21,10 +21,12 @@ SCHEMA_VERSION = 1
 Role = Literal["finder", "verifier", "summarizer"]
 TriggerKind = Literal["pull_request", "comment", "cli"]
 Outcome = Literal["reviewed", "skipped", "error"]
+Billing = Literal["api", "subscription"]
 
 ROLES: tuple[Role, ...] = get_args(Role)
 TRIGGER_KINDS: tuple[TriggerKind, ...] = get_args(TriggerKind)
 OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
+BILLINGS: tuple[Billing, ...] = get_args(Billing)
 
 
 class RecordError(ValueError):
@@ -35,13 +37,35 @@ class UnsupportedVersion(RecordError):
     pass
 
 
+def subscription_note(name: str) -> str:
+    return f"API-equivalent, billed to your {name} login, not capped"
+
+
 @dataclass(frozen=True)
 class RoleUsage:
+    """One ledger row. A `subscription` row's `usd` is notional: what the tokens would cost on the API."""
+
     model: str
     calls: int
     prompt_tokens: int
     completion_tokens: int
     usd: float
+    billing: Billing = "api"
+
+
+def usage_role(key: str) -> str:
+    """The role of a usage key: `finder`, or `finder:<model>/<billing>` when a role used several models."""
+    return key.split(":", 1)[0]
+
+
+@dataclass(frozen=True)
+class OrchestrationNote:
+    """How an orchestrated review was planned. A single review has none."""
+
+    mode: str
+    reason: str
+    merged: int = 0  # candidates folded into another before the verifier saw them
+    context_failed: tuple[str, ...] = ()  # providers that failed or timed out; the review still counts as complete
 
 
 @dataclass(frozen=True)
@@ -65,8 +89,8 @@ class RunRecord:
     dismissed: int
     rejected: Mapping[str, int]
     incomplete: tuple[str, ...]
-    usage: Mapping[Role, RoleUsage]
-    total_usd: float
+    usage: Mapping[str, RoleUsage]
+    total_usd: float  # real spend: the rows billed to an API key
     approval_mode: str
     approval_action: str
     approval_reason: str | None
@@ -74,9 +98,14 @@ class RunRecord:
     dry_run: bool
     threads_resolved: int = 0
     threads_still_open: int = 0
+    subscription_usd: float = 0.0  # notional spend: the rows a subscription paid for
+    orchestration: OrchestrationNote | None = None
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), indent=2) + "\n"
+        data = asdict(self)
+        if self.orchestration is None:
+            del data["orchestration"]  # a single review's record reads as it always has
+        return json.dumps(data, indent=2) + "\n"
 
     @classmethod
     def from_json(cls, text: str) -> RunRecord:
@@ -135,6 +164,18 @@ def _role_usage(role: str, raw: Any) -> RoleUsage:
         prompt_tokens=_field(raw, "prompt_tokens", int),
         completion_tokens=_field(raw, "completion_tokens", int),
         usd=float(_field(raw, "usd", (int, float))),
+        billing=_choice(raw, "billing", BILLINGS) if "billing" in raw else "api",
+    )
+
+
+def _orchestration(raw: Any) -> OrchestrationNote:
+    if not isinstance(raw, dict):
+        raise RecordError("`orchestration` in the run record is not an object")
+    return OrchestrationNote(
+        _field(raw, "mode", str),
+        _field(raw, "reason", str),
+        _field(raw, "merged", int) if "merged" in raw else 0,
+        tuple(_field(raw, "context_failed", list)) if "context_failed" in raw else (),
     )
 
 
@@ -146,7 +187,7 @@ def _parse(data: Mapping[str, Any]) -> RunRecord:
     if not all(isinstance(p, str) for p in incomplete):
         raise RecordError("`incomplete` in the run record must list strings")
     usage = _field(data, "usage", dict)
-    unknown = set(usage) - set(ROLES)
+    unknown = {key for key in usage if usage_role(key) not in ROLES}
     if unknown:
         raise RecordError(f"`usage` in the run record has unknown roles: {', '.join(sorted(unknown))}")
     fields: dict[str, Any] = {
@@ -164,7 +205,9 @@ def _parse(data: Mapping[str, Any]) -> RunRecord:
         incomplete=tuple(incomplete),
         usage={role: _role_usage(role, raw) for role, raw in usage.items()},
         total_usd=float(_field(data, "total_usd", (int, float))),
+        subscription_usd=float(_field(data, "subscription_usd", (int, float))) if "subscription_usd" in data else 0.0,
         dry_run=_field(data, "dry_run", bool),
+        orchestration=_orchestration(data["orchestration"]) if data.get("orchestration") is not None else None,
     )
 
 
@@ -199,7 +242,7 @@ def build_record(
     finished_at: str,
     mode: Mode,
     dry_run: bool,
-    usage: Mapping[Role, RoleUsage],
+    usage: Mapping[str, RoleUsage],
     skipped: str | None = None,
     error: str | None = None,
     files_reviewed: int = 0,
@@ -211,6 +254,7 @@ def build_record(
     check: CheckOutput | None = None,
     threads_resolved: int = 0,
     threads_still_open: int = 0,
+    orchestration: OrchestrationNote | None = None,
 ) -> RunRecord:
     rejections = Counter[str](v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
     inline = len(triage.inline) if triage else 0
@@ -235,7 +279,8 @@ def build_record(
         rejected=dict(rejections),
         incomplete=coverage.problems,
         usage=dict(usage),
-        total_usd=round(sum(u.usd for u in usage.values()), 6),
+        total_usd=round(sum(u.usd for u in usage.values() if u.billing == "api"), 6),
+        subscription_usd=round(sum(u.usd for u in usage.values() if u.billing == "subscription"), 6),
         approval_mode=mode.value,
         approval_action=_ACTIONS[type(action)],
         approval_reason=_action_reason(action),
@@ -243,6 +288,7 @@ def build_record(
         dry_run=dry_run,
         threads_resolved=0 if dry_run else threads_resolved,
         threads_still_open=threads_still_open,
+        orchestration=orchestration,
     )
 
 
@@ -288,6 +334,9 @@ def render_summary(record: RunRecord) -> str:
         + (" (dry run)" if record.dry_run else ""),
         "",
     ]
+    if record.orchestration:
+        note = record.orchestration
+        lines += [f"Plan: **{note.mode}**, {note.reason}; {note.merged} candidate(s) merged before verification", ""]
     if record.outcome == "reviewed":
         lines += [
             "| Findings | |",
@@ -309,10 +358,12 @@ def render_summary(record: RunRecord) -> str:
     if record.usage:
         lines += ["| Role | Model | Calls | Tokens in | Tokens out | Cost |", "|---|---|---:|---:|---:|---:|"]
         lines += [
-            f"| {role} | {u.model} | {u.calls} | {_tokens(u.prompt_tokens)} | {_tokens(u.completion_tokens)} "
-            f"| ${u.usd:.4f} |"
-            for role, u in record.usage.items()
+            f"| {usage_role(key)} | {u.model} | {u.calls} | {_tokens(u.prompt_tokens)} "
+            f"| {_tokens(u.completion_tokens)} | ${u.usd:.4f}{'*' if u.billing == 'subscription' else ''} |"
+            for key, u in record.usage.items()
         ]
         lines.append("")
     lines.append(f"Total cost: ${record.total_usd:.4f}")
+    if record.subscription_usd:
+        lines.append(f"Subscription cost (*): ${record.subscription_usd:.4f}, {subscription_note('coding agent')}")
     return "\n".join(lines) + "\n"

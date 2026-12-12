@@ -47,6 +47,8 @@ class RoleMap:
     finder: str
     verifier: str
     summarizer: str
+    orchestrate: Mapping[str, Any] | None = None  # the `orchestrate:` section of .sift.yml; its cases count as labeled
+    review: Mapping[str, Any] | None = None  # the `review:` section of .sift.yml, such as `level: deep`
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,7 @@ class CandidateOut:
     title: str
     body: str
     verdict: Verdict
+    found_by: tuple[str, ...] = ()  # `harness/task` of each reviewer that reported it; empty unless orchestrated
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,7 @@ class PostedOut:
     body: str
     severity: str
     inline: bool
+    found_by: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,7 @@ class Outcome:
     cost: Mapping[str, RoleCost]  # by role
     candidates: tuple[CandidateOut, ...]
     posted: tuple[PostedOut, ...]
+    merged: int = 0  # candidates folded into another before verification: one verifier call saved each
 
     @property
     def usd(self) -> float:
@@ -122,6 +127,13 @@ class Outcome:
             skipped=d["skipped"],
             incomplete=tuple(d["incomplete"]),
             cost={role: RoleCost(**c) for role, c in d["cost"].items()},
-            candidates=tuple(CandidateOut(**{**c, "where": loc(c["where"])}) for c in d["candidates"]),
-            posted=tuple(PostedOut(**{**p, "where": loc(p["where"])}) for p in d["posted"]),
+            candidates=tuple(
+                CandidateOut(**{**c, "where": loc(c["where"]), "found_by": tuple(c.get("found_by", ()))})
+                for c in d["candidates"]
+            ),
+            posted=tuple(
+                PostedOut(**{**p, "where": loc(p["where"]), "found_by": tuple(p.get("found_by", ()))})
+                for p in d["posted"]
+            ),
+            merged=d.get("merged", 0),
         )

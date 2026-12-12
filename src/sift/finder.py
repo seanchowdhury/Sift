@@ -1,8 +1,9 @@
-"""Find candidate issues by running PR-Agent's `review`.
+"""The PR-Agent harness, and the prompt and issue parsing every harness shares.
 
 PR-Agent runs as a subprocess with publishing off and writes its structured review to
 a JSON file. Sift reads `review.key_issues_to_review`, `usage` and `coverage` from it.
 No PR-Agent internals are imported, so the pinned version's JSON shape is the only contract.
+A coding agent (`agent_harness.py`) answers with the same issue fields, so `candidate_from` reads both.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -19,8 +21,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sift.config import SiftConfig
-from sift.domain import Candidate, Span
-from sift.harness import CONCERNS, FinderResult, HarnessResult, ReviewTask, orchestrate, plan_tasks
+from sift.domain import Candidate, PullRequestFacts, Span
+from sift.harness import (
+    CONCERNS,
+    Charge,
+    CheckOut,
+    DiffSource,
+    FinderResult,
+    HarnessResult,
+    ReviewTask,
+    Workspace,
+    orchestrate,
+    plan_tasks,
+)
+from sift.llm import token_price_usd
+from sift.usage import Billing
 
 log = logging.getLogger("sift")
 
@@ -45,37 +60,77 @@ def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def parse_candidates(data: object, lens: str) -> list[Candidate]:
-    """Read candidates from PR-Agent's review JSON. Malformed entries are skipped."""
+def _issues(data: object) -> list:
+    """The issue entries of PR-Agent's review JSON."""
     review = data.get("review") if isinstance(data, dict) else None
-    issues = review.get("key_issues_to_review") if isinstance(review, dict) else None
-    if not isinstance(issues, list):
-        return []
-    candidates = []
-    for issue in issues:
-        if not isinstance(issue, dict):
+    return _list(review.get("key_issues_to_review") if isinstance(review, dict) else None)
+
+
+def _repository_path(path: str, root: Path | None) -> str | None:
+    """A path relative to the repository root. Agents answer with absolute paths inside the checkout, and a path
+    that climbs out of it is dropped (None)."""
+    candidate = Path(path)
+    if root is not None and candidate.is_absolute():
+        for base in (root, root.resolve()):
+            if candidate.is_relative_to(base):
+                path = candidate.relative_to(base).as_posix()
+                break
+    normal = posixpath.normpath(path.strip().lstrip("/"))
+    return None if normal in ("", ".") or normal == ".." or normal.startswith("../") else normal
+
+
+def candidate_from(issue: object, lens: str, *, root: Path | None = None) -> Candidate | None:
+    """One issue entry as a candidate, or None when it is malformed. `root` is the checkout the agent explored."""
+    if not isinstance(issue, dict):
+        return None
+    raw_path = str(issue.get("relevant_file") or "").strip()
+    body = str(issue.get("issue_content") or "").strip()
+    start, end = _int_or_none(issue.get("start_line")), _int_or_none(issue.get("end_line"))
+    if not raw_path or not body or start is None:
+        return None
+    path = _repository_path(raw_path, root)
+    if path is None:
+        log.warning("dropped an issue in %s: the path is outside the repository", raw_path)
+        return None
+    try:
+        span = Span(path, start, end if end is not None and end >= start else start)
+    except ValueError:
+        return None
+    suggestion = issue.get("improved_code")
+    return Candidate(
+        span=span,
+        title=str(issue.get("issue_header") or "Issue").strip(),
+        body=body,
+        lens=lens,
+        finder_confidence=_int_or_none(issue.get("confidence")),
+        suggestion=suggestion.strip("\n") if isinstance(suggestion, str) and suggestion.strip() else None,
+        related=_related(issue.get("related"), span, root),
+    )
+
+
+def _related(value: object, own: Span, root: Path | None) -> tuple[Span, ...]:
+    """The other locations an agent listed for an issue. A malformed one, or one outside the repository, is skipped."""
+    spans: dict[Span, None] = {}
+    for entry in _list(value):
+        if not isinstance(entry, dict):
             continue
-        path = str(issue.get("relevant_file") or "").strip().lstrip("/")
-        body = str(issue.get("issue_content") or "").strip()
-        start, end = _int_or_none(issue.get("start_line")), _int_or_none(issue.get("end_line"))
-        if not path or not body or start is None:
+        path = _repository_path(str(entry.get("relevant_file") or ""), root)
+        start = _int_or_none(entry.get("start_line"))
+        end = _int_or_none(entry.get("end_line"))
+        if path is None or start is None:
             continue
         try:
             span = Span(path, start, end if end is not None and end >= start else start)
         except ValueError:
             continue
-        suggestion = issue.get("improved_code")
-        candidates.append(
-            Candidate(
-                span=span,
-                title=str(issue.get("issue_header") or "Issue").strip(),
-                body=body,
-                lens=lens,
-                finder_confidence=_int_or_none(issue.get("confidence")),
-                suggestion=suggestion.strip("\n") if isinstance(suggestion, str) and suggestion.strip() else None,
-            )
-        )
-    return candidates
+        if span != own:
+            spans[span] = None
+    return tuple(spans)
+
+
+def parse_candidates(data: object, lens: str) -> list[Candidate]:
+    """Read candidates from PR-Agent's review JSON. Malformed entries are skipped."""
+    return [c for issue in _issues(data) if (c := candidate_from(issue, lens))]
 
 
 Runner = Callable[[list[str], dict[str, str]], Awaitable[int]]
@@ -96,6 +151,8 @@ class PrAgentHarness:
     base_env: Mapping[str, str]
     runner: Runner = subprocess_runner
     name: str = "pr-agent"
+    needs_workspace: bool = False
+    billing: Billing = "api"
 
     @classmethod
     def for_config(
@@ -153,13 +210,13 @@ class PrAgentHarness:
             env["OPENAI__KEY"] = self.base_env["OPENAI_API_KEY"]
         return env
 
-    async def review(self, task: ReviewTask) -> HarnessResult:
+    async def review(self, task: ReviewTask, pr: PullRequestFacts, workspace: Workspace | None) -> HarnessResult:
         def failed() -> HarnessResult:
-            return HarnessResult(self.name, task.name, (), False, False, frozenset(), 0, 0)
+            return HarnessResult.failed(task.name, Charge(self.name, self.model, 0, 0, 0.0, self.billing))
 
         with tempfile.TemporaryDirectory(prefix="sift-") as tmp:
             out = Path(tmp) / "review.json"
-            argv = [sys.executable, "-m", "pr_agent.cli", "--pr_url", task.pr_url, "--json-output", str(out), "review"]
+            argv = [sys.executable, "-m", "pr_agent.cli", "--pr_url", pr.url, "--json-output", str(out), "review"]
             try:
                 code = await asyncio.wait_for(self.runner(argv, self.env(task)), task.timeout_s)
             except TimeoutError:
@@ -169,7 +226,7 @@ class PrAgentHarness:
                 log.error("finder pass %s failed with exit code %s", task.name, code)
                 return failed()
             try:
-                data = json.loads(out.read_text(encoding="utf-8"))
+                data = json.loads(await asyncio.to_thread(out.read_text, encoding="utf-8"))
             except ValueError:
                 data = None
         if not isinstance(data, dict):
@@ -177,11 +234,21 @@ class PrAgentHarness:
             return failed()
         usage = _mapping(data.get("usage"))
         coverage = _mapping(data.get("coverage"))
+        prompt_tokens = _int_or_none(usage.get("prompt_tokens")) or 0
+        completion_tokens = _int_or_none(usage.get("completion_tokens")) or 0
         return HarnessResult(
-            harness=self.name,
             task=task.name,
             candidates=tuple(parse_candidates(data, task.name)),
-            completed=True,
+            charge=Charge(
+                self.name,
+                self.model,
+                prompt_tokens,
+                completion_tokens,
+                token_price_usd(self.model, prompt_tokens, completion_tokens)
+                if prompt_tokens or completion_tokens
+                else 0.0,
+                self.billing,
+            ),
             failed_chunks=bool(_int_or_none(coverage.get("failed_chunks"))),
             unreviewed_files=frozenset(
                 p
@@ -189,8 +256,6 @@ class PrAgentHarness:
                 for p in _list(coverage.get(key))
                 if isinstance(p, str)
             ),
-            prompt_tokens=_int_or_none(usage.get("prompt_tokens")) or 0,
-            completion_tokens=_int_or_none(usage.get("completion_tokens")) or 0,
         )
 
 
@@ -209,14 +274,20 @@ def instructions(task: ReviewTask) -> str:
         parts.insert(0, NOISE_RULES)
     if task.guidance:
         parts.append(task.guidance)
+    if task.area:
+        parts.append(f"Review only the changed files in this area of the PR: {task.area}.")
+    if task.context:
+        parts.append(task.context)
     return "\n\n".join(parts)
 
 
-async def find(
-    pr_url: str,
+async def pr_agent_finder(
+    pr: PullRequestFacts,
     config: SiftConfig,
+    hidden: tuple[str, ...],
+    source: DiffSource,
     github_token: str,
-    hidden: tuple[str, ...] = (),
+    check_out: CheckOut,
     *,
     runner: Runner = subprocess_runner,
     base_env: Mapping[str, str] | None = None,
@@ -224,4 +295,4 @@ async def find(
     """Run every planned task through PR-Agent in parallel and collect what they found. PR-Agent never reads
     the `hidden` files."""
     harness = PrAgentHarness.for_config(config, github_token, runner=runner, base_env=base_env)
-    return await orchestrate(plan_tasks(config, pr_url, hidden), harness)
+    return await orchestrate([(harness, plan_tasks(config, hidden))], pr, source, github_token, check_out)

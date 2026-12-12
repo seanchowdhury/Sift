@@ -17,18 +17,19 @@ import os
 import re
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from benchmark.cases import read_cases
 from benchmark.model import CandidateOut, Case, Location, Outcome, PostedOut, RoleCost, RoleMap
 from sift.approval import Mode
-from sift.config import CONFIG_PATH, GUIDANCE_PATH
-from sift.domain import Confirmed, Finding, Verified
+from sift.backend import api_backend
+from sift.config import CONFIG_PATH, GUIDANCE_PATH, parse_config
+from sift.domain import Confirmed, Finding, PullRequestFacts, Verified
 from sift.github import GitHub
-from sift.llm import LiteLLMClient
 from sift.run import RunResult, Settings, Trigger, run
 
 log = logging.getLogger("benchmark")
@@ -40,9 +41,15 @@ DEFAULT_BUDGET_USD = 2.0
 class BenchGitHub(GitHub):
     """The real GitHub client, reading only: the mapping's config, no REVIEW.md, no earlier reviews."""
 
-    def __init__(self, token: str, repository: str, config_text: str):
+    def __init__(self, token: str, repository: str, config_text: str, label: str | None = None):
         super().__init__(token, repository)
         self._config_text = config_text
+        self._label = label
+
+    def pull_request(self, number: int) -> PullRequestFacts:
+        """The PR, carrying the orchestrate label when the mapping orchestrates, as if a maintainer had added it."""
+        pr = super().pull_request(number)
+        return replace(pr, labels=(*pr.labels, self._label)) if self._label else pr
 
     def file_text(self, path: str, ref: str) -> str | None:
         if path == CONFIG_PATH:
@@ -73,13 +80,35 @@ def read_mappings(path: Path) -> tuple[list[RoleMap], float]:
 
 
 def config_text(mapping: RoleMap, budget_usd: float) -> str:
-    return yaml.safe_dump(
-        {
-            "version": 1,
-            "roles": {"finder": mapping.finder, "verifier": mapping.verifier, "summarizer": mapping.summarizer},
-            "budget": {"max_usd_per_review": budget_usd},
-        }
-    )
+    config: dict[str, Any] = {
+        "version": 1,
+        "roles": {"finder": mapping.finder, "verifier": mapping.verifier, "summarizer": mapping.summarizer},
+        "budget": {"max_usd_per_review": budget_usd},
+    }
+    if mapping.review is not None:
+        config["review"] = dict(mapping.review)
+    if mapping.orchestrate is not None:
+        config["orchestrate"] = dict(mapping.orchestrate)
+    return yaml.safe_dump(config)
+
+
+def review_budget(mapping: RoleMap, budget_usd: float) -> float:
+    """What one review of this mapping may spend: its orchestrate cap, or the usual per-review budget."""
+    if mapping.orchestrate is None:
+        return budget_usd
+    return parse_config(config_text(mapping, budget_usd)).orchestrate.max_usd_per_review
+
+
+def agents_needed(mappings: Sequence[RoleMap]) -> list[str]:
+    """The coding agent CLIs the mappings' orchestrate blocks run, so the workflow installs only those."""
+    names = {
+        a.harness
+        for m in mappings
+        if m.orchestrate is not None
+        for a in parse_config(config_text(m, 1.0)).orchestrate.agents
+        if a.harness != "pr-agent"
+    }
+    return sorted(names)
 
 
 def _location(v: Verified | Finding) -> Location:
@@ -95,13 +124,14 @@ def to_outcome(mapping: RoleMap, case: Case, seconds: float, result: RunResult) 
             v.candidate.title,
             v.candidate.body,
             "confirmed" if isinstance(v.verdict, Confirmed) else v.verdict.kind,
+            v.candidate.found_by,
         )
         for v in result.verified
     )
     posted: tuple[PostedOut, ...] = ()
     if result.triage is not None:
         posted = tuple(
-            PostedOut(_location(f), f.candidate.title, f.candidate.body, f.severity.label, inline)
+            PostedOut(_location(f), f.candidate.title, f.candidate.body, f.severity.label, inline, f.candidate.found_by)
             for inline, group in ((True, result.triage.inline), (False, result.triage.summary))
             for f in group
         )
@@ -118,6 +148,7 @@ def to_outcome(mapping: RoleMap, case: Case, seconds: float, result: RunResult) 
         },
         candidates=candidates,
         posted=posted,
+        merged=record.orchestration.merged if record.orchestration else 0,
     )
 
 
@@ -125,7 +156,9 @@ async def review(mapping: RoleMap, case: Case, token: str, budget_usd: float) ->
     m = PR_URL.search(case.pr_url)
     if not m:
         raise ValueError(f"not a PR URL: {case.pr_url}")
-    gh = BenchGitHub(token, m["repo"], config_text(mapping, budget_usd))
+    text = config_text(mapping, budget_usd)
+    label = parse_config(text).orchestrate.label if mapping.orchestrate is not None else None
+    gh = BenchGitHub(token, m["repo"], text, label)
     settings = Settings(mode=Mode.OFF, bot_login="sift-benchmark[bot]", github_token=token, dry_run=True)
     started = time.monotonic()
     try:
@@ -133,7 +166,7 @@ async def review(mapping: RoleMap, case: Case, token: str, budget_usd: float) ->
             gh,
             Trigger(pr_number=int(m["number"]), manual=True),
             settings,
-            model_factory=lambda budget: LiteLLMClient(budget),
+            api_backend(os.environ),
         )
     except Exception as error:  # a crash is a result: it counts as every issue missed
         log.exception("%s on %s failed", mapping.name, case.id)
@@ -209,11 +242,12 @@ async def run_all(
         path = outcome_path(output, mapping, case)
         if path.exists() and not Outcome.from_json(path.read_text(encoding="utf-8")).skipped:
             return
+        reserved = review_budget(mapping, budget_usd)
         async with gate:
-            if not cap.reserve(budget_usd):
+            if not cap.reserve(reserved):
                 return
             outcome = await review(mapping, case, token, budget_usd)
-            cap.settle(budget_usd, outcome.usd)
+            cap.settle(reserved, outcome.usd)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(outcome.to_json(), encoding="utf-8")
         status = outcome.error or outcome.skipped or f"{len(outcome.posted)} posted"
@@ -224,16 +258,18 @@ async def run_all(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m benchmark.runner", description=__doc__.split("\n\n")[0])
-    parser.add_argument("--cases", type=Path, required=True)
+    parser.add_argument("--cases", type=Path)
     parser.add_argument("--mappings", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--list-agents", action="store_true", help="print the coding agent CLIs the chosen mappings need, then exit"
+    )
     parser.add_argument("--only", action="append", help="run only this mapping (repeatable)")
     parser.add_argument("--limit", type=int, help="run only the first N cases")
     parser.add_argument("--jobs", type=int, default=3, help="reviews running at once")
     parser.add_argument(
         "--max-usd",
         type=float,
-        required=True,
         help="stop starting reviews before this run's review spend could pass this many USD",
     )
     args = parser.parse_args(argv)
@@ -245,6 +281,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if unknown:
             parser.error(f"unknown mapping(s): {', '.join(sorted(unknown))}")
         mappings = [m for m in mappings if m.name in args.only]
+    if args.list_agents:
+        print(" ".join(agents_needed(mappings)))
+        return 0
+    if args.cases is None or args.output is None or args.max_usd is None:
+        parser.error("--cases, --output and --max-usd are required to run the benchmark")
     if missing := unpriced({model for m in mappings for model in (m.finder, m.verifier, m.summarizer)}):
         parser.error(f"LiteLLM has no price for {', '.join(sorted(missing))}, so the spend cap cannot see its cost")
     cases = read_cases(args.cases)[: args.limit]

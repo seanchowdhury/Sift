@@ -9,11 +9,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 
-from sift.usage import Role, RoleUsage
+from sift.usage import Billing, Role, RoleUsage
 
 log = logging.getLogger("sift")
 
@@ -24,10 +25,14 @@ class BudgetExceeded(RuntimeError):
 
 @dataclass
 class Budget:
-    """The spend limit and the per-role ledger of one review, so the limit and the run record read the same numbers."""
+    """The spend limit and the ledger of one review, so the limit and the run record read the same numbers.
+
+    One row per (role, model, billing). Only `api` rows count against the limit: a subscription has no
+    per-call price, so its rows record notional dollars and never stop a call.
+    """
 
     limit_usd: float
-    _ledger: dict[Role, RoleUsage] = field(default_factory=dict, init=False, repr=False)
+    _ledger: dict[tuple[Role, str, Billing], RoleUsage] = field(default_factory=dict, init=False, repr=False)
     _unpriced: set[str] = field(default_factory=set, init=False, repr=False)
 
     @property
@@ -37,11 +42,16 @@ class Budget:
 
     @property
     def spent_usd(self) -> float:
-        return sum(usage.usd for usage in self._ledger.values())
+        return sum(usage.usd for usage in self._ledger.values() if usage.billing == "api")
 
     @property
-    def usage(self) -> Mapping[Role, RoleUsage]:
-        return dict(self._ledger)
+    def usage(self) -> Mapping[str, RoleUsage]:
+        """The rows keyed by role, or by `role:model/billing` for each row of a role that has several."""
+        per_role = Counter(role for role, _, _ in self._ledger)
+        return {
+            role if per_role[role] == 1 else f"{role}:{model}/{billing}": row
+            for (role, model, billing), row in self._ledger.items()
+        }
 
     @property
     def exhausted(self) -> bool:
@@ -60,15 +70,16 @@ class Budget:
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
         calls: int = 1,
+        billing: Billing = "api",
     ) -> None:
         """`usd` is None when the model's price is unknown."""
         if usd is None:
             self._unpriced.add(model)
             usd = 0.0
-        earlier = self._ledger.get(role) or RoleUsage(model, 0, 0, 0, 0.0)
-        self._ledger[role] = replace(
+        key = (role, model, billing)
+        earlier = self._ledger.get(key) or RoleUsage(model, 0, 0, 0, 0.0, billing)
+        self._ledger[key] = replace(
             earlier,
-            model=model,
             calls=earlier.calls + calls,
             prompt_tokens=earlier.prompt_tokens + prompt_tokens,
             completion_tokens=earlier.completion_tokens + completion_tokens,
@@ -78,6 +89,9 @@ class Budget:
 
 class ModelClient(Protocol):
     async def complete_json(self, role: Role, model: str, system: str, user: str) -> dict: ...
+
+
+ModelFactory = Callable[[Budget], ModelClient]
 
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
 import pytest
 from conftest import make_candidate, make_file, make_pr, sync
-from fake_github import FakeGitHub, finder_returning, source_file, verifier_by_title
+from fake_github import FakeGitHub, backend_of, finder_returning, source_file, verifier_by_title
 
 from benchmark.cases import select, to_case
 from benchmark.model import Case, Issue, Outcome, RoleMap
-from benchmark.runner import BenchGitHub, SpendCap, config_text, to_outcome, unpriced
+from benchmark.runner import BenchGitHub, SpendCap, config_text, read_mappings, to_outcome, unpriced
 from sift.approval import Mode
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, parse_config
 from sift.run import Settings, Trigger, run
@@ -59,8 +61,7 @@ def test_a_dry_run_becomes_an_outcome_with_candidates_posted_findings_and_cost()
         gh,
         Trigger(7, manual=True),
         settings,
-        model_factory=lambda budget: verifier_by_title(budget=budget, usd=0.01),
-        find=finder_returning(candidates),
+        backend_of(lambda budget: verifier_by_title(budget=budget, usd=0.01), finder_returning(candidates)),
     )
 
     outcome = to_outcome(MAPPING, CASE, 12.34, result)
@@ -142,3 +143,15 @@ async def test_a_rerun_reviews_skipped_pairs_again_and_keeps_finished_ones(tmp_p
     assert reviewed == [CASE.id]
     saved = Outcome.from_json(runner.outcome_path(tmp_path, MAPPING, CASE).read_text(encoding="utf-8"))
     assert saved.skipped is None
+
+
+def test_a_mapping_can_set_the_review_level():
+    mapping = RoleMap("deep", "anthropic/a", "anthropic/b", "anthropic/c", review={"level": "deep"})
+    assert parse_config(config_text(mapping, 1.0)).review.level == "deep"
+
+
+def test_the_shipped_deep_mapping_is_a_single_deep_review():
+    mappings, budget = read_mappings(Path("benchmark/mappings.yml"))
+    deep = next(m for m in mappings if m.name == "pr-agent-deep")
+    assert deep.orchestrate is None
+    assert parse_config(config_text(deep, budget)).review.level == "deep"

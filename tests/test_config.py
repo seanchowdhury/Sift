@@ -98,3 +98,72 @@ def test_a_budget_comment_is_capped_by_max_override_usd():
     assert budget.limit(2) == 2
     assert budget.limit(0.1) == 0.1
     assert budget.limit(50) == 3
+
+
+def test_orchestration_defaults_to_the_deep_label_a_three_dollar_cap_and_two_agents():
+    cfg = parse_config(None)
+    assert (cfg.orchestrate.label, cfg.orchestrate.max_usd_per_review, cfg.orchestrate.max_files_per_task) == (
+        "sift:deep",
+        3.0,
+        25,
+    )
+    assert [(a.harness, a.model, a.concerns) for a in cfg.orchestrate.agents] == [
+        ("pr-agent", None, ()),
+        ("claude-code", "anthropic/claude-sonnet-5-5", ("logic", "security", "api_contract")),
+    ]
+    assert (cfg.context.max_chars, cfg.context.providers) == (8000, ("pr-description",))
+
+
+def test_orchestrate_agents_are_parsed_with_per_harness_defaults():
+    cfg = parse_config(
+        """
+orchestrate:
+  label: review:deep
+  max_usd_per_review: 2
+  max_files_per_task: 10
+  agents:
+    - harness: claude-code
+    - harness: codex
+      model: openai/some-model
+      concerns: [tests, concurrency]
+context:
+  max_chars: 500
+"""
+    )
+    claude, codex = cfg.orchestrate.agents
+    assert (cfg.orchestrate.label, cfg.orchestrate.max_usd_per_review, cfg.context.max_chars) == (
+        "review:deep",
+        2.0,
+        500,
+    )
+    assert (claude.model, claude.concerns) == ("anthropic/claude-sonnet-5-5", ("logic", "security", "api_contract"))
+    assert (codex.model, codex.concerns) == ("openai/some-model", ("tests", "concurrency"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "orchestrate:\n  labels: x",
+        "orchestrate:\n  max_usd_per_review: 0",
+        "orchestrate:\n  max_files_per_task: 0",
+        "orchestrate:\n  agents: []",
+        "orchestrate:\n  agents: [{harness: gemini}]",
+        "orchestrate:\n  agents: [{harness: codex}]",
+        "orchestrate:\n  agents: [{harness: codex, model: anthropic/x}]",
+        "orchestrate:\n  agents: [{harness: claude-code, concerns: [speed]}]",
+        "orchestrate:\n  agents: [{harness: claude-code, extra: 1}]",
+        "orchestrate:\n  agents: [{harness: claude-code, allow_unconfined_reads: true}]",
+        "orchestrate:\n  agents: [{harness: pr-agent}, {harness: pr-agent}]",
+        "context:\n  providers: [jira]",
+        "context:\n  max_chars: 0",
+        "context:\n  other: 1",
+    ],
+)
+def test_bad_orchestration_config_is_rejected(text):
+    with pytest.raises(ConfigError):
+        parse_config(text)
+
+
+def test_a_codex_agent_needs_no_opt_in_because_its_commands_are_sandboxed():
+    cfg = parse_config("orchestrate:\n  agents: [{harness: codex, model: openai/x}]")
+    assert cfg.orchestrate.agents[0].harness == "codex"

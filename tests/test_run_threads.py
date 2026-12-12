@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from conftest import make_candidate, make_file, make_pr, sync
-from fake_github import BOT, FakeGitHub, finder_returning, source_file, verifier_by_title
+from fake_github import BOT, FakeGitHub, backend_of, finder_returning, source_file, verifier_by_title
 from fakes import FakeModel
 
 from sift.__main__ import format_dry_run
@@ -74,8 +74,7 @@ def push(
         gh,
         Trigger(7, manual=False),
         Settings(mode=mode, bot_login=BOT, github_token="tok", dry_run=dry_run),
-        model_factory=lambda budget: model,
-        find=finder_returning(candidates),
+        backend_of(lambda budget: model, finder_returning(candidates)),
     )
 
 

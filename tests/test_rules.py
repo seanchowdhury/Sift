@@ -2,7 +2,7 @@
 
 import pytest
 from conftest import make_candidate, make_file, make_finding, make_pr, make_triage, make_verified, sync
-from fake_github import FakeGitHub, finder_returning, source_file
+from fake_github import FakeGitHub, backend_of, finder_returning, source_file
 from fakes import FakeModel
 
 from sift.approval import Mode, evaluate_policy
@@ -181,8 +181,7 @@ def test_end_to_end_a_rule_finding_posts_labelled_and_blocks_only_when_rules_blo
         gh,
         Trigger(7, manual=False),
         Settings(Mode.ON, bot_login="sift[bot]", github_token="tok"),
-        model_factory=lambda budget: FakeModel(verifier),
-        find=finder_returning([candidate]),
+        backend_of(lambda budget: FakeModel(verifier), finder_returning([candidate])),
     )
     (review,) = gh.created
     (comment,) = review["comments"]

@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Protocol
 
 from sift import __version__
-from sift import finder as finder_module
 from sift.approval import (
     Action,
     Approve,
@@ -29,14 +28,17 @@ from sift.approval import (
     parse_reuse_rule,
     reuse_outcome,
 )
+from sift.backend import Backend
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
-from sift.context import PrDescription
+from sift.context import PrDescription, context_block, unavailable_note
 from sift.domain import ChangedFile, Coverage, PrSummary, PullRequestFacts, Rejected, Triage, Verified
 from sift.estimate import estimate
 from sift.explain import summarize
 from sift.github import GitHubError
 from sift.harness import FinderResult
 from sift.llm import Budget, BudgetExceeded, ModelClient, token_price_usd
+from sift.merge import merge_candidates
+from sift.plan import plan as plan_review
 from sift.render import (
     OVER_BUDGET_MARKER,
     CheckConclusion,
@@ -46,6 +48,9 @@ from sift.render import (
     one_line,
     over_budget_comment,
     patch_lines,
+    redact,
+    redact_check,
+    redact_review,
     render_review,
 )
 from sift.scope import decide_scope
@@ -66,7 +71,7 @@ from sift.threads import (
     plan,
 )
 from sift.triage import FINGERPRINT_MARKER, triage
-from sift.usage import NO_ACTION, RunRecord, TriggerKind, build_record
+from sift.usage import NO_ACTION, OrchestrationNote, RunRecord, TriggerKind, build_record
 from sift.verify import MAX_CONCURRENCY, verify_all
 
 log = logging.getLogger("sift")
@@ -74,8 +79,6 @@ log = logging.getLogger("sift")
 CHECK_NAME = "sift"
 WRITE_ROLES = frozenset({"admin", "maintain", "write"})
 
-Finder = Callable[[str, SiftConfig, str, tuple[str, ...]], Awaitable[FinderResult]]
-ModelFactory = Callable[[Budget], ModelClient]
 Clock = Callable[[], datetime]
 
 
@@ -119,6 +122,7 @@ class Settings:
     bot_login: str
     github_token: str
     dry_run: bool = False
+    secrets: frozenset[str] = frozenset()  # values redacted from every model text before it is posted
 
 
 @dataclass(frozen=True)
@@ -134,6 +138,7 @@ class Findings:
     unpriced: tuple[str, ...] = ()
     summary: PrSummary | None = None
     summary_failed: bool = False
+    plan_note: str = ""
 
     @property
     def threads_resolved(self) -> int:
@@ -314,7 +319,9 @@ async def _recheck(
     return dict(await asyncio.gather(*(one(thread, renamed) for thread, renamed in due)))
 
 
-def _apply_threads(gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan) -> tuple[EarlierThread, ...]:
+def _apply_threads(
+    gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan, secrets: frozenset[str]
+) -> tuple[EarlierThread, ...]:
     """Resolve and reopen threads, each with its reply. Returns the threads it resolved."""
     resolved: list[EarlierThread] = []
     for action in thread_plan.actions:
@@ -325,7 +332,7 @@ def _apply_threads(gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan)
                 resolved.append(thread)
             else:
                 gh.unresolve_thread(thread.thread_id)
-            gh.reply_to_comment(pr.number, thread.comment_id, action.reply)
+            gh.reply_to_comment(pr.number, thread.comment_id, redact(action.reply, secrets))
         except GitHubError as error:
             log.warning("could not update the thread on %s:%s: %s", thread.path, thread.line, error)
     return tuple(resolved)
@@ -434,25 +441,17 @@ def _coverage(finder_result: FinderResult, verified: Sequence, reviewable: set[s
     rejections = [v.verdict for v in verified if isinstance(v.verdict, Rejected)]
     return Coverage(
         failed_passes=finder_result.failed_passes,
-        no_pass_completed=finder_result.failed_passes > 0 and finder_result.completed_passes == 0,
+        no_pass_completed=finder_result.failed_passes + finder_result.skipped_passes > 0
+        and finder_result.completed_passes == 0,
+        skipped_tasks=finder_result.skipped_passes,
         unreviewed_files=tuple(sorted(finder_result.unreviewed_files & reviewable)),
         budget_exhausted=any(r.kind == "budget" for r in rejections),
         verifier_errors=sum(r.kind == "error" for r in rejections),
     )
 
 
-async def _default_find(pr_url: str, cfg: SiftConfig, token: str, hidden: tuple[str, ...]) -> FinderResult:
-    return await finder_module.find(pr_url, cfg, token, hidden)
-
-
 async def run(
-    gh: GitHubApi,
-    trigger: Trigger,
-    settings: Settings,
-    *,
-    model_factory: ModelFactory,
-    find: Finder = _default_find,
-    now: Clock = utc_now,
+    gh: GitHubApi, trigger: Trigger, settings: Settings, backend: Backend, *, now: Clock = utc_now
 ) -> RunResult:
     started_at = now()
     pr = await asyncio.to_thread(gh.pull_request, trigger.pr_number)
@@ -468,6 +467,7 @@ async def run(
         findings: Findings | None = None,
         candidates: int = 0,
         verified: Sequence[Verified] = (),
+        orchestration: OrchestrationNote | None = None,
     ) -> RunResult:
         record = build_record(
             sift_version=__version__,
@@ -490,6 +490,7 @@ async def run(
             check=check,
             threads_resolved=findings.threads_resolved if findings else 0,
             threads_still_open=len(findings.earlier_open) if findings else 0,
+            orchestration=orchestration,
         )
         return RunResult(
             record,
@@ -532,9 +533,31 @@ async def run(
         )
     reviewable = {f.path for f in scope.files}
 
-    limit = cfg.budget.limit(trigger.budget_usd)
-    cost = estimate(scope.finder_files, cfg, token_price_usd)
-    if cost.usd > limit:
+    hidden = tuple(sorted({f.path for f in files} - {f.path for f in scope.finder_files}))
+    review_plan = plan_review(
+        pr, [f.path for f in scope.finder_files], cfg, hidden=hidden, can_orchestrate=backend.orchestrator is not None
+    )
+    orchestrated = review_plan.mode == "orchestrated"
+    context_failed: tuple[str, ...] = ()
+    if orchestrated:
+        gathered = await context_block(pr, cfg.context.providers, cfg.context.max_chars)
+        block, context_failed = gathered.text, gathered.failed
+        review_plan = plan_review(
+            pr,
+            [f.path for f in scope.finder_files],
+            cfg,
+            block,
+            hidden,
+            can_orchestrate=backend.orchestrator is not None,
+        )
+    note = OrchestrationNote(review_plan.mode, review_plan.reason, 0, context_failed) if orchestrated else None
+    if orchestrated:
+        limit = cfg.orchestrate.limit(trigger.budget_usd, cfg.budget)
+    else:
+        limit = cfg.budget.limit(trigger.budget_usd)
+    metered = backend.billing == "api"
+    cost = estimate(scope.finder_files, cfg, token_price_usd) if metered and not orchestrated else None
+    if cost and cost.usd > limit:
         reason = f"the review is estimated at ${cost.usd:.2f}, over the ${limit:.2f} budget"
         if not settings.dry_run:
             body = over_budget_comment(cost.usd, limit, cfg.budget.max_override_usd, mechanical=len(scope.mechanical))
@@ -544,24 +567,32 @@ async def run(
         return finish(skipped=reason, check=check)
 
     budget = Budget(limit)
-    client = model_factory(budget)
-    hidden = tuple(sorted({f.path for f in files} - {f.path for f in scope.finder_files}))
-    finder_result = await find(pr.url, cfg, settings.github_token, hidden)
-    if finder_result.prompt_tokens or finder_result.completion_tokens:
+    client = backend.model_factory(budget)
+    if backend.orchestrator is not None and orchestrated:
+        finder_result = await backend.orchestrator(pr, cfg, review_plan, gh, settings.github_token, limit)
+    else:
+        finder_result = await backend.finder(pr, cfg, hidden, gh, settings.github_token)
+    for charge in finder_result.charges:
         budget.charge(
             "finder",
-            cfg.roles.finder,
-            prompt_tokens=finder_result.prompt_tokens,
-            completion_tokens=finder_result.completion_tokens,
-            calls=finder_result.completed_passes,
-            usd=token_price_usd(cfg.roles.finder, finder_result.prompt_tokens, finder_result.completion_tokens),
+            charge.model,
+            prompt_tokens=charge.prompt_tokens,
+            completion_tokens=charge.completion_tokens,
+            usd=charge.usd,
+            billing=charge.billing,
         )
 
     context = ""
     if cfg.explain.findings or cfg.explain.summary:
         context = await asyncio.to_thread(PrDescription(gh.issue).context, pr)
+    candidates = finder_result.candidates
+    if orchestrated:
+        candidates = tuple(merge_candidates(candidates))
+        note = OrchestrationNote(
+            review_plan.mode, review_plan.reason, len(finder_result.candidates) - len(candidates), context_failed
+        )
     verified = await verify_all(
-        finder_result.candidates,
+        candidates,
         model=cfg.roles.verifier,
         client=client,
         read_file=lambda path: gh.file_text(path, pr.head_sha),
@@ -616,7 +647,12 @@ async def run(
         thread_plan,
         pr_url=pr.url,
         mechanical=len(scope.mechanical),
-        unpriced=tuple(sorted({*cost.unpriced, *budget.unpriced})),
+        unpriced=tuple(sorted({*(cost.unpriced if cost else ()), *budget.unpriced})),
+        plan_note=" · ".join(
+            filter(None, (f"orchestrated review: {review_plan.reason}", unavailable_note(context_failed)))
+        )
+        if orchestrated
+        else "",
     )
     if cfg.explain.summary and not coverage.no_pass_completed:
         summary = await summarize(
@@ -627,13 +663,19 @@ async def run(
             findings=result.inline + result.summary,
         )
         findings = replace(findings, summary=summary, summary_failed=summary is None)
-    check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
+    check = redact_check(
+        check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block), settings.secrets
+    )
     if settings.dry_run:
         findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
-        rendered, event = _render(findings, action, prior, pr)
+        rendered, event = _render(findings, action, prior, pr, settings.secrets)
     else:
-        findings = replace(findings, resolved=await asyncio.to_thread(_apply_threads, gh, pr, thread_plan))
-        rendered, event, action = await asyncio.to_thread(_publish, gh, pr, findings, action, prior, check)
+        findings = replace(
+            findings, resolved=await asyncio.to_thread(_apply_threads, gh, pr, thread_plan, settings.secrets)
+        )
+        rendered, event, action = await asyncio.to_thread(
+            _publish, gh, pr, findings, action, prior, check, settings.secrets
+        )
         await asyncio.to_thread(_hide_older, gh, reviews, comments, findings.resolved, settings.bot_login)
     return finish(
         review=rendered,
@@ -642,8 +684,9 @@ async def run(
         check=check,
         budget=budget,
         findings=findings,
-        candidates=len(finder_result.candidates),
+        candidates=len(candidates),
         verified=verified,
+        orchestration=note,
     )
 
 
@@ -657,23 +700,27 @@ def _approval_event(action: Action, prior: PriorApproval | None, pr: PullRequest
 
 
 def _render(
-    findings: Findings, action: Action, prior: PriorApproval | None, pr: PullRequestFacts
+    findings: Findings, action: Action, prior: PriorApproval | None, pr: PullRequestFacts, secrets: frozenset[str]
 ) -> tuple[RenderedReview, str]:
     event, approval_sha = _approval_event(action, prior, pr)
-    rendered = render_review(
-        findings.triage,
-        action,
-        findings.coverage,
-        files_reviewed=findings.files_reviewed,
-        visible=findings.visible,
-        approval_sha=approval_sha,
-        threads_resolved=findings.threads_resolved,
-        threads_unresolved=findings.plan.fixed - findings.threads_resolved,
-        earlier_open=findings.earlier_open,
-        mechanical=findings.mechanical,
-        unpriced=findings.unpriced,
-        summary=findings.summary,
-        summary_failed=findings.summary_failed,
+    rendered = redact_review(
+        render_review(
+            findings.triage,
+            action,
+            findings.coverage,
+            files_reviewed=findings.files_reviewed,
+            visible=findings.visible,
+            approval_sha=approval_sha,
+            threads_resolved=findings.threads_resolved,
+            threads_unresolved=findings.plan.fixed - findings.threads_resolved,
+            earlier_open=findings.earlier_open,
+            mechanical=findings.mechanical,
+            unpriced=findings.unpriced,
+            summary=findings.summary,
+            summary_failed=findings.summary_failed,
+            plan_note=findings.plan_note,
+        ),
+        secrets,
     )
     return rendered, event
 
@@ -685,6 +732,7 @@ def _publish(
     action: Action,
     prior: PriorApproval | None,
     check: CheckOutput,
+    secrets: frozenset[str],
 ) -> tuple[RenderedReview, str, Action]:
     """Post the review and the check. Returns what was posted, and the action that actually happened."""
     if isinstance(action, Dismiss) and prior is not None and prior.state == "approved":
@@ -694,7 +742,7 @@ def _publish(
             action = WouldNotApprove((f"could not withdraw the earlier approval: {error}",))
 
     def post(current: Action) -> tuple[RenderedReview, str]:
-        rendered, event = _render(findings, current, prior, pr)
+        rendered, event = _render(findings, current, prior, pr, secrets)
         gh.create_review(
             pr.number,
             commit_id=pr.head_sha,

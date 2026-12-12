@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import make_candidate, make_file, make_pr, sync
-from fake_github import BASE, BOT, HEAD, FakeGitHub, finder_returning, source_file, verifier_by_title
+from fake_github import BASE, BOT, HEAD, FakeGitHub, backend_of, finder_returning, source_file, verifier_by_title
 from fakes import FakeModel
 
 from sift.approval import Mode, approval_marker
@@ -47,8 +47,7 @@ def go(gh, candidates=(), *, mode=Mode.OFF, trigger=None, intent="new", model=No
         gh,
         trigger or Trigger(7, manual=False),
         settings(mode, **kw),
-        model_factory=lambda budget: model,
-        find=finder or finder_returning(candidates),
+        backend_of(lambda budget: model, finder or finder_returning(candidates)),
     )
 
 
@@ -337,7 +336,6 @@ def test_config_and_guidance_come_from_the_base_commit_not_the_head():
 
 def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approval_is_blocked(monkeypatch):
     # The estimate comes in under the cap, and the finder then spends more than it.
-    monkeypatch.setattr("sift.run.token_price_usd", lambda model, prompt, completion: 0.6 if prompt == 10 else 0.0)
     gh = world(config="budget:\n  max_usd_per_review: 0.5\n")
 
     class NeverCalled(LiteLLMClient):
@@ -349,8 +347,7 @@ def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approva
         gh,
         Trigger(7, manual=False),
         settings(Mode.ON),
-        model_factory=NeverCalled,
-        find=finder_returning([issue(5)], prompt_tokens=10, completion_tokens=5),
+        backend_of(NeverCalled, finder_returning([issue(5)], prompt_tokens=10, completion_tokens=5, usd=0.6)),
     )
     assert gh.created[0]["event"] == "COMMENT"
     assert "the review budget ran out" in gh.created[0]["body"]
@@ -402,20 +399,18 @@ def record_of(gh, candidates=(), *, mode=Mode.OFF, trigger=None, factory=None, f
         gh,
         trigger or Trigger(7, manual=False),
         settings(mode, **kw),
-        model_factory=factory or billed(),
-        find=finder or finder_returning(candidates),
+        backend_of(factory or billed(), finder or finder_returning(candidates)),
         now=ticking_clock(),
     ).record
 
 
 def test_the_record_of_a_reviewed_run_counts_findings_per_role_tokens_and_cost(monkeypatch):
-    monkeypatch.setattr("sift.run.token_price_usd", lambda *args: 0.05)
     gh = world()
     found = [issue(5, "blocker"), issue(10, "major"), issue(15, "major"), issue(20, "major")]
     record = record_of(
         gh,
         factory=billed(refute=("issue 20",)),
-        finder=finder_returning(found, prompt_tokens=1000, completion_tokens=200, completed_passes=2),
+        finder=finder_returning(found, prompt_tokens=1000, completion_tokens=200, usd=0.05, completed_passes=2),
     )
 
     assert (record.outcome, record.skip_reason, record.trigger) == ("reviewed", None, "pull_request")
@@ -425,7 +420,7 @@ def test_the_record_of_a_reviewed_run_counts_findings_per_role_tokens_and_cost(m
     assert (record.posted_inline, record.in_summary, record.repeats, record.dismissed) == (3, 0, 0, 0)
     assert record.rejected == {"refuted": 1} and record.incomplete == ()
     assert dict(record.usage) == {
-        "finder": RoleUsage(ROLES.finder, 2, 1000, 200, 0.05),
+        "finder": RoleUsage(ROLES.finder, 1, 1000, 200, 0.05),
         "verifier": RoleUsage(ROLES.verifier, 4, 400, 40, 0.04),
         "summarizer": RoleUsage(ROLES.summarizer, 1, 100, 10, 0.01),
     }
@@ -501,7 +496,7 @@ def pricey(monkeypatch, usd_per_token: float = 1e-4) -> None:
 
 
 def spying_finder(seen: list):
-    async def find(pr_url, cfg, token, hidden=()):
+    async def find(pr, cfg, hidden, source, token):
         seen.append(hidden)
         return FinderResult()
 
@@ -519,9 +514,7 @@ def budgets_seen(seen: list):
 def test_a_review_estimated_over_the_budget_never_starts_the_finder_and_says_how_to_run_it(monkeypatch):
     pricey(monkeypatch)
     gh, called = world(), []
-    result = sync(run)(
-        gh, Trigger(7, manual=False), settings(), model_factory=budgets_seen([]), find=spying_finder(called)
-    )
+    result = sync(run)(gh, Trigger(7, manual=False), settings(), backend_of(budgets_seen([]), spying_finder(called)))
 
     assert called == [] and gh.created == []
     (comment,) = gh.issue_comment_log
@@ -542,7 +535,7 @@ def test_a_writer_can_raise_the_budget_for_one_run(monkeypatch):
     pricey(monkeypatch)
     gh, limits = world(permissions={"maint": "write"}), []
     trigger = Trigger(7, manual=True, actor="maint", budget_usd=5)
-    sync(run)(gh, trigger, settings(), model_factory=budgets_seen(limits), find=finder_returning([]))
+    sync(run)(gh, trigger, settings(), backend_of(budgets_seen(limits), finder_returning([])))
     assert limits == [5] and len(gh.created) == 1 and gh.issue_comment_log == []
 
 
@@ -550,7 +543,7 @@ def test_a_raised_budget_stops_at_max_override_usd(monkeypatch):
     pricey(monkeypatch)
     gh = world(config="budget:\n  max_override_usd: 2\n", permissions={"maint": "admin"})
     trigger = Trigger(7, manual=True, actor="maint", budget_usd=500)
-    result = sync(run)(gh, trigger, settings(), model_factory=budgets_seen([]), find=spying_finder([]))
+    result = sync(run)(gh, trigger, settings(), backend_of(budgets_seen([]), spying_finder([])))
     assert gh.created == [] and "over the $2.00 budget" in result.skipped
     assert "more than a comment can allow" in gh.issue_comment_log[0]["body"]
 
@@ -559,7 +552,7 @@ def test_someone_without_write_access_cannot_raise_the_budget(monkeypatch):
     pricey(monkeypatch)
     gh, called = world(permissions={"guest": "read"}), []
     trigger = Trigger(7, manual=True, actor="guest", budget_usd=5)
-    result = sync(run)(gh, trigger, settings(), model_factory=budgets_seen([]), find=spying_finder(called))
+    result = sync(run)(gh, trigger, settings(), backend_of(budgets_seen([]), spying_finder(called)))
     assert called == [] and gh.created == [] and gh.issue_comment_log == []
     assert "needs write access" in result.skipped
 
@@ -622,3 +615,40 @@ def test_a_verifier_call_with_no_known_price_is_named_in_the_review():
 
     record_of(gh, [issue(5)], factory=factory)
     assert "no price known for acme/mystery" in gh.created[0]["body"]
+
+
+KEY = "sk-fake-0123456789abcdef"
+
+
+def test_a_known_secret_in_a_finding_is_redacted_inline_and_in_the_summary_and_check():
+    gh = world()
+    leaky = [
+        make_candidate(
+            "app/db.py", n * 5, title=f"minor {n} {KEY}", body=f"leaks {KEY} here", suggestion=f"x = '{KEY}'"
+        )
+        for n in range(1, 6)
+    ]
+    leaky.append(make_candidate("app/db.py", 50, title=f"blocker {KEY}", body=f"token {KEY}"))
+    go(gh, leaky, secrets=frozenset({KEY}))
+
+    (review,) = gh.created
+    assert review["comments"] and "[redacted]" in review["comments"][0]["body"]
+    assert "not posted inline" in review["body"]
+    posted = [review["body"], *(c["body"] for c in review["comments"]), *(c["summary"] + c["title"] for c in gh.checks)]
+    assert all(KEY not in text for text in posted) and any("[redacted]" in t for t in posted[:1])
+
+
+def test_secret_values_take_credential_named_variables_and_skip_short_values():
+    from sift.render import redact, secret_values
+
+    env = {
+        "OPENAI_API_KEY": "sk-openai-longvalue",
+        "GH_TOKEN": "ghs_abcdefghij",
+        "MY_SECRET_THING": "hush-hush-1",
+        "ANTHROPIC_AUTH_TOKEN": "tok-anthropic-1",
+        "SHORT_TOKEN": "abc",
+        "HOME": "/home/runner-long-path",
+    }
+    secrets = secret_values(env, ["ghp_extra_token_1", "tiny"])
+    assert secrets == {"sk-openai-longvalue", "ghs_abcdefghij", "hush-hush-1", "tok-anthropic-1", "ghp_extra_token_1"}
+    assert redact("a sk-openai-longvalue b", secrets) == "a [redacted] b"

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sift.github import GitHub, GitHubError
-from sift.usage import RecordError, Role, RunRecord, UnsupportedVersion
+from sift.usage import Billing, RecordError, RunRecord, UnsupportedVersion, usage_role
 
 ARTIFACT_PREFIX = "sift-run-"
 MAX_RECORD_BYTES = 1_000_000
@@ -82,8 +82,9 @@ def fetch_records(gh: GitHub, since: datetime) -> Fetched:
 
 @dataclass(frozen=True)
 class RoleRow:
-    role: Role
+    role: str
     model: str
+    billing: Billing
     calls: int
     prompt_tokens: int
     completion_tokens: int
@@ -108,6 +109,7 @@ class Report:
     posted_inline: int
     incomplete: int
     total_usd: float
+    subscription_usd: float
     roles: tuple[RoleRow, ...]
     approvals: dict[str, int]
     pull_requests: tuple[PullRequestRow, ...]
@@ -122,13 +124,17 @@ def aggregate(records: Sequence[RunRecord]) -> Report:
     outcomes = Counter(r.outcome for r in records)
     reviewed = [r for r in records if r.outcome == "reviewed"]
 
-    spent: dict[tuple[Role, str], RoleRow] = {}
+    spent: dict[tuple[str, str, Billing], RoleRow] = {}
     for record in records:
-        for role, usage in record.usage.items():
-            row = spent.get((role, usage.model)) or RoleRow(role, usage.model, 0, 0, 0, 0.0)
-            spent[(role, usage.model)] = RoleRow(
+        for key, usage in record.usage.items():
+            role = usage_role(key)
+            row = spent.get((role, usage.model, usage.billing)) or RoleRow(
+                role, usage.model, usage.billing, 0, 0, 0, 0.0
+            )
+            spent[(role, usage.model, usage.billing)] = RoleRow(
                 role,
                 usage.model,
+                usage.billing,
                 row.calls + usage.calls,
                 row.prompt_tokens + usage.prompt_tokens,
                 row.completion_tokens + usage.completion_tokens,
@@ -147,6 +153,7 @@ def aggregate(records: Sequence[RunRecord]) -> Report:
         posted_inline=sum(r.posted_inline for r in records),
         incomplete=sum(1 for r in reviewed if r.incomplete),
         total_usd=sum(r.total_usd for r in records),
+        subscription_usd=sum(r.subscription_usd for r in records),
         roles=tuple(row for _, row in sorted(spent.items())),
         approvals=dict(sorted(Counter(r.approval_action for r in reviewed).items())),
         pull_requests=tuple(
@@ -181,17 +188,19 @@ def render_report(report: Report, *, repository: str, days: int, unreadable: int
         f"| Findings posted inline | {report.posted_inline} |",
         f"| Incomplete reviews | {report.incomplete} |",
         f"| Total cost | ${report.total_usd:.4f} |",
+        *([f"| Subscription cost, not billed | ${report.subscription_usd:.4f} |"] if report.subscription_usd else []),
         "",
     ]
     if report.roles:
         lines += [
             "### Cost by role and model",
             "",
-            "| Role | Model | Calls | Tokens in | Tokens out | Cost |",
-            "|---|---|---:|---:|---:|---:|",
+            "| Role | Model | Billing | Calls | Tokens in | Tokens out | Cost |",
+            "|---|---|---|---:|---:|---:|---:|",
         ]
         lines += [
-            f"| {r.role} | {r.model} | {r.calls} | {r.prompt_tokens:,} | {r.completion_tokens:,} | ${r.usd:.4f} |"
+            f"| {r.role} | {r.model} | {r.billing} | {r.calls} | {r.prompt_tokens:,} | {r.completion_tokens:,} "
+            f"| ${r.usd:.4f} |"
             for r in report.roles
         ]
         lines.append("")

@@ -53,6 +53,11 @@ DEFAULT_IGNORE = (
 
 LEVELS = ("quick", "standard", "deep")
 LENSES = ("logic", "security", "concurrency", "api_contract")
+CONCERN_NAMES = (*LENSES, "tests")  # what an orchestrated agent can be assigned
+HARNESSES = ("pr-agent", "claude-code", "codex")
+HARNESS_MODEL_PREFIX = {"claude-code": "anthropic/", "codex": "openai/"}
+CONTEXT_PROVIDERS = ("pr-description",)
+DEFAULT_AGENT_CONCERNS = ("logic", "security", "api_contract")
 DEFAULT_REUSE = "diff <= same_intent AND review = pass"
 
 
@@ -132,6 +137,41 @@ class ExplainConfig:
 
 
 @dataclass(frozen=True)
+class AgentConfig:
+    """One reviewer in an orchestrated review. `pr-agent` with no concerns runs today's lens tasks."""
+
+    harness: str
+    model: str | None = None  # a Sift model id; None means the harness's default
+    concerns: tuple[str, ...] = ()
+
+
+DEFAULT_AGENTS = (
+    AgentConfig("pr-agent"),
+    AgentConfig("claude-code", "anthropic/claude-sonnet-5-5", DEFAULT_AGENT_CONCERNS),
+)
+
+
+@dataclass(frozen=True)
+class OrchestrateConfig:
+    """The multi-agent finder, used only for a PR that carries `label`."""
+
+    label: str = "sift:deep"
+    max_usd_per_review: float = 3.0
+    max_files_per_task: int = 25
+    agents: tuple[AgentConfig, ...] = DEFAULT_AGENTS
+
+    def limit(self, requested: float | None, budget: BudgetConfig) -> float:
+        """The spend limit of one orchestrated run: this cap, or what a `--budget` asked for up to the override cap."""
+        return self.max_usd_per_review if requested is None else min(requested, budget.max_override_usd)
+
+
+@dataclass(frozen=True)
+class ContextConfig:
+    max_chars: int = 8000
+    providers: tuple[str, ...] = ("pr-description",)
+
+
+@dataclass(frozen=True)
 class CheckConfig:
     fail_on: Severity | None = Severity.BLOCKER
 
@@ -145,6 +185,8 @@ class SiftConfig:
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     check: CheckConfig = field(default_factory=CheckConfig)
     explain: ExplainConfig = field(default_factory=ExplainConfig)
+    orchestrate: OrchestrateConfig = field(default_factory=OrchestrateConfig)
+    context: ContextConfig = field(default_factory=ContextConfig)
     guidance: str = ""
 
 
@@ -305,6 +347,69 @@ def _parse_explain(raw: Mapping[str, Any]) -> ExplainConfig:
     )
 
 
+def _parse_agent(raw: Any, where: str) -> AgentConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError(f"`{where}` must be a mapping")
+    unknown = set(raw) - {"harness", "model", "concerns"}
+    if unknown:
+        raise ConfigError(f"unknown key(s) in `{where}`: {', '.join(sorted(map(str, unknown)))}")
+    harness = raw.get("harness")
+    if harness not in HARNESSES:
+        raise ConfigError(f"`{where}.harness` must be one of: {', '.join(HARNESSES)}")
+    model = _model(raw["model"], f"{where}.model") if raw.get("model") is not None else None
+    prefix = HARNESS_MODEL_PREFIX.get(harness)
+    if prefix and model and not model.startswith(prefix):
+        raise ConfigError(f"`{where}.model` must start with `{prefix}` to run on {harness}")
+    if harness == "codex" and model is None:
+        raise ConfigError(f"`{where}.model` is required for codex, as `openai/<model-id>`")
+    concerns = _strings(raw.get("concerns"), f"{where}.concerns")
+    if set(concerns) - set(CONCERN_NAMES):
+        raise ConfigError(f"unknown concern in `{where}.concerns`; use: {', '.join(CONCERN_NAMES)}")
+    if harness != "pr-agent":
+        model = model or ("anthropic/claude-sonnet-5-5" if harness == "claude-code" else None)
+        concerns = concerns or DEFAULT_AGENT_CONCERNS
+    return AgentConfig(harness, model, tuple(dict.fromkeys(concerns)))
+
+
+def _parse_orchestrate(raw: Mapping[str, Any]) -> OrchestrateConfig:
+    s = _section(raw, "orchestrate", {"label", "max_usd_per_review", "max_files_per_task", "agents"})
+    defaults = OrchestrateConfig()
+    label = s.get("label", defaults.label)
+    if not isinstance(label, str) or not label.strip():
+        raise ConfigError("`orchestrate.label` must be a non-empty string")
+    agents = defaults.agents
+    if "agents" in s:
+        listed = s["agents"]
+        if not isinstance(listed, list) or not listed:
+            raise ConfigError("`orchestrate.agents` must be a non-empty list")
+        agents = tuple(_parse_agent(a, f"orchestrate.agents[{i}]") for i, a in enumerate(listed))
+        names = [a.harness for a in agents]
+        if len(set(names)) != len(names):
+            raise ConfigError("`orchestrate.agents` lists a harness twice")
+    return OrchestrateConfig(
+        label=label.strip(),
+        max_usd_per_review=_usd(
+            s.get("max_usd_per_review", defaults.max_usd_per_review), "orchestrate.max_usd_per_review"
+        ),
+        max_files_per_task=_int(
+            s.get("max_files_per_task", defaults.max_files_per_task), "orchestrate.max_files_per_task", minimum=1
+        ),
+        agents=agents,
+    )
+
+
+def _parse_context(raw: Mapping[str, Any]) -> ContextConfig:
+    s = _section(raw, "context", {"max_chars", "providers"})
+    defaults = ContextConfig()
+    providers = _strings(s.get("providers", list(defaults.providers)), "context.providers")
+    if set(providers) - set(CONTEXT_PROVIDERS):
+        raise ConfigError(f"unknown provider in `context.providers`; use: {', '.join(CONTEXT_PROVIDERS)}")
+    return ContextConfig(
+        max_chars=_int(s.get("max_chars", defaults.max_chars), "context.max_chars", minimum=1),
+        providers=tuple(dict.fromkeys(providers)),
+    )
+
+
 def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
     """Parse `.sift.yml` text. Missing or empty text gives the defaults.
 
@@ -317,7 +422,18 @@ def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
     raw = {} if raw is None else raw
     if not isinstance(raw, dict):
         raise ConfigError(f"{CONFIG_PATH} must be a mapping")
-    unknown = set(raw) - {"version", "roles", "review", "scope", "approval", "budget", "check", "explain"}
+    unknown = set(raw) - {
+        "version",
+        "roles",
+        "review",
+        "scope",
+        "approval",
+        "budget",
+        "check",
+        "explain",
+        "orchestrate",
+        "context",
+    }
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(sorted(map(str, unknown)))}")
     if raw.get("version", 1) != 1:
@@ -330,5 +446,7 @@ def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
         budget=_parse_budget(raw),
         check=_parse_check(raw),
         explain=_parse_explain(raw),
+        orchestrate=_parse_orchestrate(raw),
+        context=_parse_context(raw),
         guidance=_HTML_COMMENT.sub("", guidance or "").strip(),
     )

@@ -18,7 +18,7 @@ def test_example_config_documents_every_option():
 
     documented = yaml.safe_load((ROOT / "examples" / ".sift.yml").read_text())
     defaults = parse_config(None)
-    for section in ("roles", "review", "scope", "approval", "budget", "check"):
+    for section in ("roles", "review", "scope", "approval", "budget", "check", "orchestrate", "context"):
         assert set(documented[section]) == set(vars(getattr(defaults, section))) - {"guidance"}, section
     assert config.DEFAULT_REUSE == documented["approval"]["reuse"]
 
@@ -46,6 +46,7 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
         "app-private-key",
         "github-token",
         "approvals",
+        "agents",
         "python-version",
         "record-retention-days",
     }
@@ -66,6 +67,16 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
         "OPENAI_API_KEY",
         "SIFT_RECORD_PATH",
     }
+
+
+def test_action_installs_an_agent_cli_only_when_it_is_listed_and_rejects_unknown_names():
+    steps = yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
+    (install,) = [s for s in steps if s.get("name") == "Install the coding agents"]
+    assert install["if"] == "inputs.agents != ''" and install["env"] == {"AGENTS": "${{ inputs.agents }}"}
+    assert "@anthropic-ai/claude-code" in install["run"] and "@openai/codex" in install["run"]
+    assert "exit 1" in install["run"] and "${{" not in install["run"]
+    run_index = next(i for i, s in enumerate(steps) if s.get("run") == "sift")
+    assert steps.index(install) < run_index
 
 
 def test_action_uploads_the_run_record_even_after_a_failure_but_only_when_it_exists():
@@ -99,13 +110,30 @@ def test_report_workflows_run_weekly_or_on_demand_with_read_only_permissions(pat
 
 def test_benchmark_review_step_gets_a_key_for_every_provider_its_mappings_use():
     mappings = yaml.safe_load((ROOT / "benchmark" / "mappings.yml").read_text())["mappings"]
-    providers = {model.split("/")[0] for roles in mappings.values() for model in roles.values()}
+    models = [m for roles in mappings.values() for m in roles.values() if isinstance(m, str)]
+    models += [
+        a["model"]
+        for roles in mappings.values()
+        for a in roles.get("orchestrate", {}).get("agents", [])
+        if "model" in a
+    ]
+    providers = {model.split("/")[0] for model in models}
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "benchmark.yml").read_text())
     (review,) = [s for s in workflow["jobs"]["benchmark"]["steps"] if s.get("name") == "Review"]
     keys = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
     assert providers <= set(keys)
     for provider in providers:
         assert review["env"][keys[provider]] == f"${{{{ secrets.{keys[provider]} }}}}"
+
+
+def test_benchmark_installs_the_agent_clis_before_the_review_and_only_those_the_mappings_name():
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "benchmark.yml").read_text())
+    steps = workflow["jobs"]["benchmark"]["steps"]
+    names = [s.get("name") for s in steps]
+    (install,) = [s for s in steps if s.get("name") == "Install the coding agent CLIs"]
+    assert names.index(install["name"]) < names.index("Review") and "--list-agents" in install["run"]
+    assert "@anthropic-ai/claude-code" in install["run"] and "@openai/codex" in install["run"]
+    assert install["env"] == {"ARGS": "${{ steps.plan.outputs.args }}"}
 
 
 def test_example_workflow_passes_a_key_for_each_supported_provider():

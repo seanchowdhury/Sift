@@ -12,13 +12,16 @@ import logging
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 
-from sift.domain import Candidate, Category, Confirmed, Rejected, RejectKind, Severity, Verdict, Verified
+from sift.domain import Candidate, Category, Confirmed, Rejected, RejectKind, Severity, Span, Verdict, Verified
 from sift.explain import CONTEXT, VERIFIER_EXPLAIN, parse_explanation
+from sift.github import GitHubError
 from sift.llm import BudgetExceeded, ModelClient
 
 log = logging.getLogger("sift")
 
 CONTEXT_LINES = 40
+RELATED_CONTEXT_LINES = 12
+MAX_RELATED = 3
 MAX_CONCURRENCY = 4
 
 SYSTEM = f"""You verify one code review finding against the actual source code. You are strict.
@@ -60,13 +63,21 @@ def numbered_window(text: str, start: int, end: int, context: int = CONTEXT_LINE
 
 
 MAX_VERIFIER_CONTEXT_CHARS = 2000
+QUOTE_NOT_FOUND = "the evidence quote was not found in the file"
 
 
 def system_prompt(explain: bool) -> str:
     return f"{SYSTEM}\n\n{VERIFIER_EXPLAIN}" if explain else SYSTEM
 
 
-def build_prompt(candidate: Candidate, file_text: str, guidance: str, context: str = "") -> str:
+def build_prompt(
+    candidate: Candidate,
+    file_text: str,
+    guidance: str,
+    context: str = "",
+    related: Sequence[tuple[Span, str]] = (),
+) -> str:
+    """`related` are the candidate's other locations with their files' text, at most `MAX_RELATED` of them."""
     span = candidate.span
     parts = [
         f"File: {span.path}",
@@ -74,6 +85,9 @@ def build_prompt(candidate: Candidate, file_text: str, guidance: str, context: s
         candidate.body,
         "Source (line numbers on the left, from the PR head):\n" + numbered_window(file_text, span.start, span.end),
     ]
+    for other, text in related[:MAX_RELATED]:
+        window = numbered_window(text, other.start, other.end, RELATED_CONTEXT_LINES)
+        parts.append(f"Related location of the same finding, {other} (from the PR head):\n{window}")
     if guidance:
         parts.append(RULES.format(guidance=guidance))
     if context:
@@ -106,7 +120,10 @@ def cited_rule(answer: Mapping, guidance: str) -> str | None:
     return rule_names(guidance).get(name.casefold())
 
 
-def parse_verdict(answer: Mapping, file_text: str, guidance: str = "", *, explain: bool = False) -> Verdict:
+def parse_verdict(
+    answer: Mapping, file_text: str, guidance: str = "", *, explain: bool = False, related_texts: Sequence[str] = ()
+) -> Verdict:
+    """The evidence quote may come from the candidate's file or from the file of a related location."""
     reason = str(answer.get("reason") or "").strip()
     verdict = str(answer.get("verdict") or "").strip().lower()
     if verdict == "refuted":
@@ -117,8 +134,8 @@ def parse_verdict(answer: Mapping, file_text: str, guidance: str = "", *, explai
     if severity is None or category is None:
         return Rejected("error", "the verifier gave no usable severity or category")
     evidence = answer.get("evidence")
-    if not isinstance(evidence, str) or not quote_in_file(evidence, file_text):
-        return Rejected("unsure", "the evidence quote was not found in the file")
+    if not isinstance(evidence, str) or not any(quote_in_file(evidence, t) for t in (file_text, *related_texts)):
+        return Rejected("unsure", QUOTE_NOT_FOUND)
     rule = cited_rule(answer, guidance)
     if category is Category.RULE and rule is None:
         return Rejected("unsure", "the finding cites no rule that REVIEW.md contains")
@@ -136,6 +153,24 @@ def parse_verdict(answer: Mapping, file_text: str, guidance: str = "", *, explai
         rule=rule if category is Category.RULE else None,
         explanation=parse_explanation(answer) if explain else None,
     )
+
+
+async def _related_texts(
+    candidate: Candidate, read_file: Callable[[str], str | None]
+) -> tuple[list[tuple[Span, str]], list[str]]:
+    """Each related location of the candidate with its file's text, and the paths that could not be read."""
+    found: list[tuple[Span, str]] = []
+    unreadable: list[str] = []
+    for span in candidate.related[:MAX_RELATED]:
+        try:
+            text = await asyncio.to_thread(read_file, span.path)
+        except (GitHubError, OSError) as error:
+            log.warning("could not read %s for a related location: %s", span.path, error)
+            unreadable.append(span.path)
+            continue
+        if text is not None and span.start <= len(text.splitlines()):
+            found.append((span, text))
+    return found, unreadable
 
 
 async def verify_all(
@@ -173,16 +208,20 @@ async def verify_all(
             return reject("refuted", "the file does not exist at the PR head")
         if span.start > len(text.splitlines()):
             return reject("refuted", "the line is past the end of the file")
+        related, unreadable = await _related_texts(candidate, read_file)
         async with semaphore:
             try:
                 answer = await client.complete_json(
-                    "verifier", model, system, build_prompt(candidate, text, guidance, context)
+                    "verifier", model, system, build_prompt(candidate, text, guidance, context, related)
                 )
             except BudgetExceeded as error:
                 return reject("budget", str(error))
             except Exception as error:
                 log.warning("verifier failed on %s: %s", span, error)
                 return reject("error", "the verifier call failed")
-        return Verified(candidate, parse_verdict(answer, text, guidance, explain=explain))
+        verdict = parse_verdict(answer, text, guidance, explain=explain, related_texts=[t for _, t in related])
+        if unreadable and isinstance(verdict, Rejected) and verdict.reason == QUOTE_NOT_FOUND:
+            return reject("error", f"the quote may be in {', '.join(unreadable)}, which could not be read")
+        return Verified(candidate, verdict)
 
     return list(await asyncio.gather(*(one(c) for c in candidates)))

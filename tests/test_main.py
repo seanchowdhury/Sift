@@ -1,9 +1,12 @@
 import json
+from contextlib import contextmanager
 
 import pytest
-from conftest import make_record
+from conftest import make_file, make_pr, make_record
+from fake_github import FakeGitHub, source_file, verifier_by_title
 
 from sift.__main__ import Ignored, format_dry_run, main, parse_event
+from sift.agents import Completed
 from sift.approval import WouldNotApprove
 from sift.render import CheckOutput, InlineComment, RenderedReview
 from sift.run import RunResult, Trigger
@@ -69,10 +72,15 @@ def test_dry_run_output_for_a_skipped_pr_says_why():
 
 
 def test_missing_token_or_bad_url_exit_with_a_usage_error(capsys):
-    assert main(["--pr-url", "https://github.com/o/r/pull/1"], env={}) == 2
-    assert main(["--pr-url", "https://example.com/nope"], env={"GITHUB_TOKEN": "t"}) == 2
+    assert main(["review", "https://github.com/o/r/pull/1"], env={}, token_lookup=lambda: None) == 2
+    assert main(["review", "https://example.com/nope"], env={"GITHUB_TOKEN": "t"}) == 2
     assert main([], env={"GITHUB_TOKEN": "t"}) == 2
     assert "GITHUB_TOKEN" in capsys.readouterr().err
+
+
+def test_actions_mode_never_falls_back_to_the_gh_login(capsys):
+    assert main([], env={}, token_lookup=lambda: "gho_local") == 2
+    assert "gh auth" not in capsys.readouterr().err
 
 
 def test_an_ignored_actions_event_exits_zero_without_touching_github(tmp_path, capsys):
@@ -101,7 +109,7 @@ def actions_env(tmp_path, **extra):
 
 
 def stub_run(monkeypatch, outcome):
-    async def fake_run(gh, trigger, settings, **kwargs):
+    async def fake_run(gh, trigger, settings, backend):
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -139,19 +147,42 @@ def test_the_record_goes_to_runner_temp_then_to_the_working_directory(tmp_path, 
     assert (tmp_path / "sift-run.json").exists()
 
 
-def test_a_dry_run_writes_the_record_and_says_where(tmp_path, monkeypatch, capsys):
+def test_review_prints_the_review_writes_its_record_and_says_where(tmp_path, monkeypatch, capsys):
     stub_run(monkeypatch, RunResult(make_record(dry_run=True), skipped="draft PR"))
     target = tmp_path / "dry.json"
-    assert (
-        main(
-            ["--pr-url", "https://github.com/acme/widgets/pull/7", "--dry-run"],
-            env={"GITHUB_TOKEN": "t", "SIFT_RECORD_PATH": str(target)},
-        )
-        == 0
-    )
+    assert main(["review", PR], env={"GITHUB_TOKEN": "t", "SIFT_RECORD_PATH": str(target)}) == 0
     out = capsys.readouterr().out
     assert "Skipped: draft PR" in out and f"wrote the run record to {target}" in out
     assert RunRecord.from_json(target.read_text()).dry_run
+
+
+PR = "https://github.com/acme/widgets/pull/7"
+
+
+def test_review_records_under_the_users_cache_named_after_the_pr(tmp_path, monkeypatch):
+    stub_run(monkeypatch, RunResult(make_record(), skipped="draft PR"))
+    assert main(["review", PR], env={"GITHUB_TOKEN": "t", "XDG_CACHE_HOME": str(tmp_path)}) == 0
+    assert (tmp_path / "sift" / "sift-run-acme-widgets-7.json").exists()
+
+
+def test_review_falls_back_to_the_gh_login(monkeypatch, tmp_path):
+    tokens = []
+    stub_run(monkeypatch, RunResult(make_record(), skipped="draft PR"))
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: tokens.append(token))
+    assert main(["review", PR], env={"XDG_CACHE_HOME": str(tmp_path)}, token_lookup=lambda: "gho_local") == 0
+    assert tokens == ["gho_local"]
+
+
+def test_an_unknown_agent_is_a_usage_error():
+    with pytest.raises(SystemExit):
+        main(["review", PR, "--agent", "nope"], env={"GITHUB_TOKEN": "t"})
+
+
+@pytest.mark.parametrize("variable", ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "AWS_ACCESS_KEY_ID"])
+def test_a_metered_route_refuses_subscription_mode_before_anything_runs(variable, capsys):
+    assert main(["review", PR, "--agent", "claude-code"], env={"GITHUB_TOKEN": "t", variable: "x"}) == 2
+    err = capsys.readouterr().err
+    assert variable in err and "subscription" in err
 
 
 def test_a_crash_writes_an_error_record_and_still_raises(tmp_path, monkeypatch):
@@ -206,3 +237,74 @@ def test_a_budget_on_the_command_line_of_the_comment_is_read(body, usd):
 @pytest.mark.parametrize("body", ["/sift review --budget", "/sift review --budget lots", "/sift review --budget 0"])
 def test_a_budget_that_is_not_a_positive_amount_is_ignored(body):
     assert isinstance(parse_event("issue_comment", comment(body)), Ignored)
+
+
+class FakeClaude:
+    """The `claude` binary: finds one issue when it is given the schema and a checkout, else answers as the verifier."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self.verifier = verifier_by_title()
+
+    async def __call__(self, argv, env, cwd, stdin, timeout_s):
+        self.calls.append({"argv": argv, "env": dict(env), "cwd": cwd, "stdin": stdin})
+        usage = {"input_tokens": 100, "output_tokens": 10}
+        if "--json-schema" in argv:
+            issue = {
+                "relevant_file": f"{cwd}/app/db.py",
+                "start_line": 5,
+                "end_line": 5,
+                "issue_header": "major issue 5",
+                "issue_content": "Wording5 word5 term5 extra5",
+                "confidence": 8,
+            }
+            reply = {"structured_output": {"issues": [issue]}, "result": ""}
+        else:
+            system = argv[argv.index("--system-prompt") + 1]
+            reply = {"result": json.dumps(self.verifier.answer("m", system, stdin))}
+        body = {"subtype": "success", "is_error": False, "total_cost_usd": 0.05, "usage": usage, **reply}
+        return Completed(0, json.dumps(body), "")
+
+
+def review_with_claude(monkeypatch, tmp_path, *flags):
+    """`sift review PR --agent claude-code`, through the real `run`, with GitHub, git and `claude` faked."""
+    patch = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 61))
+    pr = make_pr()
+    gh = FakeGitHub(pr, [make_file("app/db.py", patch)], texts={"app/db.py": source_file()})
+    gh.diffs[(pr.base_sha, pr.head_sha)] = f"diff --git a/app/db.py b/app/db.py\n{patch}\n"
+    checkout_root = tmp_path / "checkout"
+    checkout_root.mkdir()
+    checkouts = []
+
+    @contextmanager
+    def fake_checkout(repository, sha, token):
+        checkouts.append((repository, sha, token))
+        yield checkout_root
+
+    claude = FakeClaude()
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: gh)
+    monkeypatch.setattr("sift.backend.checkout", fake_checkout)
+    env = {"GITHUB_TOKEN": "tok", "XDG_CACHE_HOME": str(tmp_path / "cache"), "PATH": "/bin", "GH_TOKEN": "g"}
+    code = main(["review", PR, "--agent", "claude-code", *flags], env=env, agent_runner=claude)
+    return code, gh, claude, checkouts, checkout_root
+
+
+def test_review_with_claude_prints_and_posts_nothing_by_default(monkeypatch, tmp_path, capsys):
+    code, gh, claude, checkouts, root = review_with_claude(monkeypatch, tmp_path)
+    out = capsys.readouterr().out
+    assert code == 0 and gh.created == [] and gh.checks == [] and gh.issue_comment_log == []
+    assert "major issue 5" in out and "=== Review" in out
+    assert checkouts == [("acme/widgets", "e" * 40, "tok")]
+    explores = [c for c in claude.calls if "--json-schema" in c["argv"]]
+    completions = [c for c in claude.calls if "--json-schema" not in c["argv"]]
+    assert len(explores) == 2 and all(c["cwd"] == root for c in explores)
+    assert completions and all(c["cwd"] is None for c in completions)
+    assert all("GH_TOKEN" not in c["env"] and "GITHUB_TOKEN" not in c["env"] for c in claude.calls)
+    assert "spent $0.0000; $" in out and "notional on claude-code" in out
+
+
+def test_review_with_claude_posts_the_review_and_check_only_with_post(monkeypatch, tmp_path, capsys):
+    code, gh, _, _, _ = review_with_claude(monkeypatch, tmp_path, "--post")
+    out = capsys.readouterr().out
+    assert code == 0 and len(gh.created) == 1 and len(gh.checks) == 1
+    assert "posted a review" in out and "major issue 5" in gh.created[0]["comments"][0]["body"]

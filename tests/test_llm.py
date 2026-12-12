@@ -98,3 +98,14 @@ async def test_an_exhausted_budget_stops_the_call_before_it_is_made(monkeypatch)
     with pytest.raises(BudgetExceeded):
         await LiteLLMClient(budget).complete_json("verifier", "v/m", "sys", "user")
     assert "verifier" not in budget.usage
+
+
+def test_only_api_rows_count_against_the_limit_and_mixed_rows_keep_their_own_lines():
+    budget = Budget(1.0)
+    budget.charge("finder", "f/m", usd=500.0, prompt_tokens=10, billing="subscription")
+    budget.charge("finder", "f/m", usd=0.25, prompt_tokens=10)
+    budget.charge("verifier", "v/m", usd=0.0)
+    budget.check()
+    assert not budget.exhausted and budget.spent_usd == 0.25
+    assert set(budget.usage) == {"finder:f/m/subscription", "finder:f/m/api", "verifier"}
+    assert budget.usage["finder:f/m/subscription"].billing == "subscription"

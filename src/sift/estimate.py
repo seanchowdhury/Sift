@@ -87,7 +87,7 @@ def _patch_size(file: ChangedFile) -> tuple[int, int]:
 def estimate(files: Sequence[ChangedFile], config: SiftConfig, price: Price) -> Estimate:
     """What reviewing `files` should cost: every finder pass reads all of them, then a few verifier calls, then
     the PR summary when it is on."""
-    passes = len(plan_tasks(config, ""))
+    passes = len(plan_tasks(config))
     sizes = [_patch_size(f) for f in files]
     per_pass = (
         PASS_OVERHEAD_TOKENS

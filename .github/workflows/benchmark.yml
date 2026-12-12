@@ -87,6 +87,19 @@ jobs:
             fi
           done
 
+      # Orchestrated mappings run the coding agent CLIs. Install only the ones the chosen mappings use.
+      - name: Install the coding agent CLIs
+        env:
+          ARGS: ${{ steps.plan.outputs.args }}
+        # $ARGS is built above from mapping names and a number; word splitting is intended.
+        run: |
+          for agent in $(python -m benchmark.runner --mappings benchmark/mappings.yml $ARGS --list-agents); do
+            case "$agent" in
+              claude-code) npm install --global @anthropic-ai/claude-code ;;
+              codex) npm install --global @openai/codex ;;
+            esac
+          done
+
       - name: Review
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -110,13 +110,30 @@ def test_report_workflows_run_weekly_or_on_demand_with_read_only_permissions(pat
 
 def test_benchmark_review_step_gets_a_key_for_every_provider_its_mappings_use():
     mappings = yaml.safe_load((ROOT / "benchmark" / "mappings.yml").read_text())["mappings"]
-    providers = {model.split("/")[0] for roles in mappings.values() for model in roles.values()}
+    models = [m for roles in mappings.values() for m in roles.values() if isinstance(m, str)]
+    models += [
+        a["model"]
+        for roles in mappings.values()
+        for a in roles.get("orchestrate", {}).get("agents", [])
+        if "model" in a
+    ]
+    providers = {model.split("/")[0] for model in models}
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "benchmark.yml").read_text())
     (review,) = [s for s in workflow["jobs"]["benchmark"]["steps"] if s.get("name") == "Review"]
     keys = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
     assert providers <= set(keys)
     for provider in providers:
         assert review["env"][keys[provider]] == f"${{{{ secrets.{keys[provider]} }}}}"
+
+
+def test_benchmark_installs_the_agent_clis_before_the_review_and_only_those_the_mappings_name():
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "benchmark.yml").read_text())
+    steps = workflow["jobs"]["benchmark"]["steps"]
+    names = [s.get("name") for s in steps]
+    (install,) = [s for s in steps if s.get("name") == "Install the coding agent CLIs"]
+    assert names.index(install["name"]) < names.index("Review") and "--list-agents" in install["run"]
+    assert "@anthropic-ai/claude-code" in install["run"] and "@openai/codex" in install["run"]
+    assert install["env"] == {"ARGS": "${{ steps.plan.outputs.args }}"}
 
 
 def test_example_workflow_passes_a_key_for_each_supported_provider():

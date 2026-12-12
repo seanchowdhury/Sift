@@ -1,5 +1,6 @@
 # Role mappings the benchmark compares. Model ids are LiteLLM ids, as in .sift.yml.
 # Run a subset with `--only <name>`. The Gemini mappings need GEMINI_API_KEY, the OpenAI ones OPENAI_API_KEY.
+# A mapping with an `orchestrate:` block runs Sift's multi-agent finder, with every case counted as labeled.
 budget_usd_per_review: 1.0
 
 mappings:
@@ -69,3 +70,43 @@ mappings:
     finder: openai/gpt-6-luna
     verifier: openai/gpt-6-luna
     summarizer: openai/gpt-6-luna
+  # Orchestrated finders (PRs get the `sift:deep` label). Each reviews with the verifier and summarizer of
+  # sonnet-opus and a $3 cap per review. They need the coding agent CLIs the workflow installs for them.
+  # PR-Agent alone, through the orchestrated plan: the baseline for the other three.
+  pr-agent-deep:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+    orchestrate:
+      agents:
+        - harness: pr-agent
+  claude-code-only:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+    orchestrate:
+      agents:
+        - harness: claude-code
+          model: anthropic/claude-sonnet-5-5
+          concerns: [logic, security, api_contract]
+  # The Codex model id is a guess at what `codex exec` accepts and has not been run.
+  codex-only:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+    orchestrate:
+      agents:
+        - harness: codex
+          model: openai/gpt-6.3-astra
+          concerns: [logic, security, api_contract]
+  # Sift's default orchestrate agents.
+  pr-agent+claude-code:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+    orchestrate:
+      agents:
+        - harness: pr-agent
+        - harness: claude-code
+          model: anthropic/claude-sonnet-5-5
+          concerns: [logic, security, api_contract]

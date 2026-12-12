@@ -14,9 +14,9 @@ import asyncio
 import json
 import math
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from benchmark.model import Case, Issue, Outcome
@@ -160,6 +160,32 @@ class MappingScore:
     errors: int
     skipped: int
     incomplete: int
+    bugs_found: int = 0  # distinct known issues a posted finding described, summed over PRs
+    unique_by_harness: Mapping[str, int] = field(default_factory=dict)  # issues only that harness's candidates found
+    agreed_posted: int = 0  # posted findings that two or more harnesses reported
+    agreed_matched: int = 0
+    merged: int = 0  # verifier calls the merge before verification saved
+    orchestrated: bool = False
+
+    @property
+    def usd_per_bug(self) -> float | None:
+        return self.usd / self.bugs_found if self.bugs_found else None
+
+
+def harness_of(found_by: str) -> str:
+    return found_by.split("/", 1)[0]
+
+
+def _unique_by_harness(judged: Sequence[Judged]) -> dict[str, int]:
+    """Known issues that only one harness found, among the candidates the verifier confirmed."""
+    unique: Counter[str] = Counter()
+    for j in judged:
+        found_by: dict[str, set[str]] = defaultdict(set)
+        for issue, c in zip(j.candidates, j.outcome.candidates, strict=True):
+            if issue and c.verdict == "confirmed":
+                found_by[issue].update(harness_of(n) for n in c.found_by)
+        unique.update(next(iter(h)) for h in found_by.values() if len(h) == 1)
+    return dict(unique)
 
 
 def _ratio(num: float, den: int) -> float:
@@ -190,6 +216,12 @@ def score_mapping(mapping: str, judged: Sequence[Judged], cases: Mapping[str, Ca
     usd = sum(by_role.values())
     seconds = [j.outcome.seconds for j in judged]
     prs = len(judged)
+    agreed = [
+        i
+        for j in judged
+        for i, p in zip(j.posted, j.outcome.posted, strict=True)
+        if len({harness_of(n) for n in p.found_by}) >= 2
+    ]
     verdicts = [
         (i is not None, c.verdict) for j in judged for i, c in zip(j.candidates, j.outcome.candidates, strict=True)
     ]
@@ -221,6 +253,12 @@ def score_mapping(mapping: str, judged: Sequence[Judged], cases: Mapping[str, Ca
         errors=sum(1 for j in judged if j.outcome.error),
         skipped=sum(1 for j in judged if j.outcome.skipped),
         incomplete=sum(1 for j in judged if j.outcome.incomplete),
+        bugs_found=found,
+        unique_by_harness=_unique_by_harness(judged),
+        agreed_posted=len(agreed),
+        agreed_matched=sum(1 for i in agreed if i),
+        merged=sum(j.outcome.merged for j in judged),
+        orchestrated=any(c.found_by for j in judged for c in j.outcome.candidates),
     )
 
 
@@ -264,6 +302,23 @@ def _stage_table(scores: Sequence[MappingScore]) -> list[str]:
             f"| {_ratio(s.usd_by_role.get('finder', 0.0), s.prs):.3f} | {_pct(s.kept_matched)} "
             f"| {_pct(s.rejected_unmatched)} | {s.no_answer:.1%} "
             f"| {_ratio(s.usd_by_role.get('verifier', 0.0), s.prs):.3f} |"
+        )
+    return rows
+
+
+def _orchestration_table(scores: Sequence[MappingScore]) -> list[str]:
+    rows = [
+        "| Mapping | USD per known bug found | Unique recall per harness | Agreed posted | Precision of agreed "
+        "| Verifier calls saved by the merge |",
+        "|" + "---|" * 6,
+    ]
+    for s in scores:
+        per_bug = f"${s.usd_per_bug:.2f}" if s.usd_per_bug is not None else "n/a"
+        unique = ", ".join(f"{h} {n}" for h, n in sorted(s.unique_by_harness.items())) or "none"
+        agreed = _pct(s.agreed_matched / s.agreed_posted) if s.agreed_posted else "n/a"
+        rows.append(
+            f"| {s.mapping} | {per_bug} | {unique if s.orchestrated else 'n/a'} "
+            f"| {s.agreed_posted if s.orchestrated else 'n/a'} | {agreed} | {s.merged if s.orchestrated else 'n/a'} |"
         )
     return rows
 
@@ -328,6 +383,19 @@ def render_report(judged: Sequence[Judged], cases: Mapping[str, Case]) -> str:
         "rejected, because Sift does not post it.",
         "",
     ]
+    if any(s.orchestrated for s in scores):
+        out += [
+            "## Orchestration",
+            "",
+            *_orchestration_table(scores),
+            "",
+            "Unique recall counts known issues that candidates from one harness alone described, among the "
+            "candidates the verifier confirmed. An agreed finding was reported by two or more harnesses, and its "
+            "precision is the share of those that describe a known issue. Each candidate the merge folded into "
+            "another is one verifier call saved. USD per known bug is the mapping's total cost over the known "
+            "issues its posted findings described.",
+            "",
+        ]
     unhappy = _unhappy(judged)
     if unhappy:
         out += ["## Errors, skips and incomplete reviews", "", *unhappy, ""]

@@ -49,6 +49,22 @@ The scorer asks a judge model (`anthropic/claude-sonnet-5-5` by default) which k
 
 A failed or skipped review counts as finding nothing. Each pair runs once, so small differences between mappings are within run-to-run noise.
 
+## Orchestrated mappings
+
+A mapping with an `orchestrate:` block (the same section as in `.sift.yml`) runs Sift's multi-agent finder, and the runner treats every case as if a maintainer had added the `sift:deep` label. Each such review is capped by `orchestrate.max_usd_per_review` ($3 unless the block says otherwise), and the spend cap reserves that much for it. The four that ship are `pr-agent-deep` (PR-Agent alone, as the baseline), `claude-code-only`, `codex-only` and `pr-agent+claude-code`. They use the verifier and summarizer of `sonnet-opus`.
+
+They run the coding agent CLIs, so the workflow installs `@anthropic-ai/claude-code` and `@openai/codex` for the mappings that need them (`python -m benchmark.runner --mappings benchmark/mappings.yml --only <name> --list-agents` prints which). Locally, install them yourself. The Codex model id in `codex-only` has not been run.
+
+When any mapping is orchestrated, the report adds an **Orchestration** table:
+
+| Column | Meaning |
+| --- | --- |
+| USD per known bug found | The mapping's total cost over the known bugs its posted findings described. |
+| Unique recall per harness | Known bugs that candidates from one harness alone described, among the candidates the verifier confirmed. |
+| Agreed posted | Posted findings that two or more harnesses reported. |
+| Precision of agreed | Of those, the share that describe a known bug. |
+| Verifier calls saved by the merge | Candidates folded into another before verification, one call each. |
+
 ## Add a mapping
 
 Add an entry to `mappings.yml` and pass its name with `--only`, or in the workflow's `mappings` input.

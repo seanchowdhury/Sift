@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sift.llm import Budget, extract_json
@@ -93,20 +93,15 @@ async def ask(agent: AgentCli, argv: list[str], *, base_env: Mapping[str, str], 
         return _failed(f"{agent.name} could not start: {error}")
     reply = agent.parse(done.stdout)
     if done.code != 0:
-        reply = _with_error(reply, f"{agent.name} exited with code {done.code}"
-                            + (f" ({reply.error})" if reply.error else ""))
+        reply = replace(reply, error=f"{agent.name} exited with code {done.code}"
+                        + (f" ({reply.error})" if reply.error else ""))
     if reply.error and done.stderr.strip():
-        reply = _with_error(reply, f"{reply.error}: {done.stderr.strip()[-500:]}")
+        reply = replace(reply, error=f"{reply.error}: {done.stderr.strip()[-500:]}")
     return reply
 
 
 def _failed(error: str) -> AgentReply:
     return AgentReply(None, "", 0, 0, 0.0, error)
-
-
-def _with_error(reply: AgentReply, error: str) -> AgentReply:
-    return AgentReply(reply.structured, reply.text, reply.prompt_tokens, reply.completion_tokens,
-                      reply.notional_usd, error)
 
 
 def _count(value: object) -> int:

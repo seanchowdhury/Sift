@@ -26,22 +26,11 @@ Reviewers sit behind a small seam in `harness.py`. `plan_tasks(config, pr_url)` 
 
 ```python
 @dataclass(frozen=True)
-class Concern:
-    name: str
-    instructions: str
-
-
+class Concern: name: str; instructions: str
 @dataclass(frozen=True)
-class ReviewTask:
-    pr_url: str
-    concerns: tuple[Concern, ...]
-    guidance: str
-    timeout_s: float
-
-
+class ReviewTask: pr_url: str; concerns: tuple[Concern, ...]; guidance: str; timeout_s: float
 class Harness(Protocol):
     name: str
-
     async def review(self, task: ReviewTask) -> HarnessResult: ...
 ```
 
@@ -236,46 +225,30 @@ Every run leaves a small JSON record of what it did and what it cost. A weekly r
 ```python
 Role = Literal["finder", "verifier", "summarizer"]
 
+@dataclass(frozen=True)
+class RoleUsage: model: str; calls: int; prompt_tokens: int; completion_tokens: int; usd: float
 
 @dataclass(frozen=True)
-class RoleUsage:
-    model: str
-    calls: int
-    prompt_tokens: int
-    completion_tokens: int
-    usd: float
-
-
-@dataclass(frozen=True)
-class RunRecord:  # schema_version 1, serialized with to_json()/from_json()
+class RunRecord:                          # schema_version 1, serialized with to_json()/from_json()
     schema_version: int
     sift_version: str
-    repository: str
-    pr_number: int
-    head_sha: str
+    repository: str; pr_number: int; head_sha: str
     trigger: Literal["pull_request", "comment", "cli"]
-    started_at: str
-    finished_at: str  # ISO 8601, UTC
+    started_at: str; finished_at: str     # ISO 8601, UTC
     outcome: Literal["reviewed", "skipped", "error"]
     skip_reason: str | None
     files_reviewed: int
-    candidates: int
-    confirmed: int
-    posted_inline: int
-    in_summary: int
-    repeats: int
-    dismissed: int
-    rejected: Mapping[str, int]  # by RejectKind
-    incomplete: tuple[str, ...]  # Coverage.problems
+    candidates: int; confirmed: int
+    posted_inline: int; in_summary: int; repeats: int; dismissed: int
+    rejected: Mapping[str, int]           # by RejectKind
+    incomplete: tuple[str, ...]           # Coverage.problems
     usage: Mapping[Role, RoleUsage]
     total_usd: float
-    approval_mode: str
-    approval_action: str
-    approval_reason: str | None
+    approval_mode: str; approval_action: str; approval_reason: str | None
     check_conclusion: str | None
     dry_run: bool
-    threads_resolved: int = 0  # earlier threads Sift resolved as fixed (0 on a dry run)
-    threads_still_open: int = 0  # earlier findings still counting for approval
+    threads_resolved: int = 0             # earlier threads Sift resolved as fixed (0 on a dry run)
+    threads_still_open: int = 0           # earlier findings still counting for approval
 ```
 
 Records written before the two thread counts existed still parse, with both counts 0.

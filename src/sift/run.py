@@ -133,6 +133,7 @@ class Findings:
     mechanical: int = 0
     unpriced: tuple[str, ...] = ()
     summary: PrSummary | None = None
+    summary_failed: bool = False
 
     @property
     def threads_resolved(self) -> int:
@@ -543,7 +544,9 @@ async def run(
             usd=token_price_usd(cfg.roles.finder, finder_result.prompt_tokens, finder_result.completion_tokens),
         )
 
-    context = PrDescription(gh.issue).context(pr) if cfg.explain.findings or cfg.explain.summary else ""
+    context = ""
+    if cfg.explain.findings or cfg.explain.summary:
+        context = await asyncio.to_thread(PrDescription(gh.issue).context, pr)
     verified = await verify_all(
         finder_result.candidates,
         model=cfg.roles.verifier,
@@ -605,7 +608,7 @@ async def run(
             files=scope.files,
             findings=result.inline + result.summary,
         )
-        findings = replace(findings, summary=summary)
+        findings = replace(findings, summary=summary, summary_failed=summary is None)
     check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
     if settings.dry_run:
         findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
@@ -652,6 +655,7 @@ def _render(
         mechanical=findings.mechanical,
         unpriced=findings.unpriced,
         summary=findings.summary,
+        summary_failed=findings.summary_failed,
     )
     return rendered, event
 

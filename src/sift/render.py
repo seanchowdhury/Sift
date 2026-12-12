@@ -191,6 +191,7 @@ def render_review(
     mechanical: int = 0,
     unpriced: Sequence[str] = (),
     summary: PrSummary | None = None,
+    summary_failed: bool = False,
 ) -> RenderedReview:
     """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
 
@@ -198,7 +199,8 @@ def render_review(
     `earlier_open` holds one markdown line per earlier finding that still counts, so this review shows the whole
     current state and Sift can hide its older reviews. `mechanical` counts files left out because they were only
     renamed or changed only in whitespace. `unpriced` names models with no known price, whose cost neither the
-    estimate nor the budget counted. `summary` is the plain-English account of the PR that opens the review.
+    estimate nor the budget counted. `summary` is the plain-English account of the PR that
+    opens the review, and `summary_failed` says the summarizer gave none.
     """
     comments: list[InlineComment] = []
     outside: list[Finding] = []
@@ -267,6 +269,8 @@ def render_review(
         notes.append(f"{triage.rejected} rejected on verification")
     if mechanical:
         notes.append(f"{mechanical} file(s) left out: renamed or changed only in whitespace")
+    if summary_failed:
+        notes.append("the plain-English PR summary could not be written (see the workflow logs)")
     if unpriced:
         its = "its" if len(unpriced) == 1 else "their"
         notes.append(f"no price known for {', '.join(unpriced)}, so {its} cost was not counted against the budget")

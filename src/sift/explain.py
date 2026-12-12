@@ -100,5 +100,8 @@ async def summarize(
     except Exception as error:
         log.warning("the PR summary failed: %s", error)
         return None
+    if not isinstance(answer, Mapping):
+        log.warning("the PR summary answer was not a JSON object")
+        return None
     does = _text(answer.get("does"))
     return PrSummary(does, _text(answer.get("why")), _text(answer.get("look"))) if does else None

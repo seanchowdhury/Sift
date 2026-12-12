@@ -178,3 +178,11 @@ def test_a_failed_summary_call_still_posts_the_review():
     )
     (review,) = gh.created
     assert review["body"].startswith("Sift reviewed 1 file(s)")
+    assert "the plain-English PR summary could not be written" in review["body"]
+
+
+@pytest.mark.parametrize("answer", [["It does things."], {"does": 3}, {}])
+def test_a_summary_answer_that_is_not_a_usable_object_gives_no_summary(answer):
+    from sift.explain import summarize
+
+    assert sync(summarize)(FakeModel(lambda *_: answer), "m", context="", files=[], findings=[]) is None

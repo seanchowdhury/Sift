@@ -57,6 +57,8 @@ Comment `/sift review` on a PR to run a review now. It works on drafts and on PR
 
 Before the finder starts, Sift estimates what the review will cost from the size of the diff. When the estimate is over `budget.max_usd_per_review`, Sift posts one comment with the estimate instead of reviewing, and edits that comment on later pushes. Someone with write access can then comment `/sift review --budget 4` to allow up to $4 for that one run, never more than `budget.max_override_usd`.
 
+They can also react 👍 to that comment, which allows the budget the comment suggests. GitHub starts no workflow for a reaction, so the example workflow runs a short scheduled job every 5 minutes, the shortest schedule GitHub allows, and the review starts on the next one. Scheduled runs can start late when GitHub is busy. A thumbs-up counts only from someone with write access, only after the comment's latest estimate, and only while that estimate is for the PR's current commit. Each thumbs-up starts one run, and fork PRs are never reviewed this way. To turn it off, remove the `schedule` and `workflow_dispatch` triggers from the workflow.
+
 The per-review cap does not limit what Sift spends in a month. Sift does not track spend across runs, so set a monthly limit on the provider account behind the key Sift uses: a workspace spend limit in the Anthropic Console, a project spend limit with "Enforce a hard limit" on the OpenAI platform, or a project spend cap on the Spend page in Google AI Studio for Gemini. Give Sift a key in its own workspace or project, so reaching the limit stops only Sift.
 
 The finder never reads files that match `scope.ignore` or the built-in ignore list (lockfiles, generated and vendored code), files that were only renamed, or files whose every hunk changes only whitespace. Whitespace means blank lines, trailing whitespace, and indentation in languages where indentation has no meaning. In Python, YAML and any language Sift does not list, indentation counts as a real change. No model decides what counts as cleanup.
@@ -116,7 +118,7 @@ Every key is optional. Unknown keys are errors.
 | `approval.required_labels` | `[]` | If set, the PR needs all of them. |
 | `approval.reuse` | `diff <= same_intent AND review = pass` | When an earlier approval survives a push. |
 | `budget.max_usd_per_review` | `1.0` | Spend cap for one review, finder included. Sift estimates the cost first and does not start a review over it. |
-| `budget.max_override_usd` | `10.0` | The most a `/sift review --budget N` comment can allow for one run. |
+| `budget.max_override_usd` | `10.0` | The most a `/sift review --budget N` comment or a thumbs-up can allow for one run. |
 | `explain.findings` | `true` | Lead each finding with a plain-English version and fold the technical detail. The verifier writes it in the call it already makes. |
 | `explain.summary` | `true` | Open the review with what the PR does and why. One summarizer call per review. |
 | `check.fail_on` | `blocker` | The check fails at this severity or above. `never` disables failing. |

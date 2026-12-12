@@ -7,10 +7,10 @@ on:
     types: [opened, synchronize, ready_for_review, reopened, labeled]
   issue_comment:
     types: [created]
-  # A reaction fires no workflow event, so Sift looks every 10 minutes for a thumbs-up on its over-budget
-  # comment. Each look is one short job; delete these two triggers to turn the thumbs-up off.
+  # A reaction fires no workflow event, so Sift looks for a thumbs-up on its over-budget comment every 5 minutes,
+  # the shortest schedule GitHub allows. Each look is one short job; delete these two triggers to turn it off.
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:

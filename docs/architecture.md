@@ -5,7 +5,7 @@ Sift is a low-noise pull request reviewer. It wraps the PR-Agent CLI and adds th
 ## How a run works
 
 ```
-event (pull_request | issue_comment "/sift review")
+event (pull_request | issue_comment "/sift review" | schedule: a thumbs-up on the over-budget comment)
   -> load      .sift.yml + REVIEW.md from the BASE branch, approval mode from SIFT_APPROVALS
   -> scope     skip drafts, bots, forks, ignored and generated files
   -> find      one harness task per lens group (PR-Agent `review`), plus a `rules` pass when REVIEW.md exists; publishing off

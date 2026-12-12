@@ -445,7 +445,8 @@ def pending_override(gh: GitHubApi, bot_login: str) -> Trigger | None:
 def _approver(gh: GitHubApi, reactions: Sequence[Mapping], edited: datetime, bot_login: str) -> str | None:
     """The first user with write access whose thumbs-up came after the comment's last edit."""
     for reaction in reactions:
-        login = (reaction.get("user") or {}).get("login")
+        user = reaction.get("user")
+        login = user.get("login") if isinstance(user, Mapping) else None
         at = _timestamp(reaction.get("created_at"))
         if reaction.get("content") != "+1" or not isinstance(login, str) or at is None or at < edited:
             continue

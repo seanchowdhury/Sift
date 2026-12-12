@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - src/sift/agents.py
+      - action.yml
       - .github/workflows/codex-sandbox.yml
 
 permissions:

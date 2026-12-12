@@ -160,6 +160,10 @@ class OrchestrateConfig:
     max_files_per_task: int = 25
     agents: tuple[AgentConfig, ...] = DEFAULT_AGENTS
 
+    def limit(self, requested: float | None, budget: BudgetConfig) -> float:
+        """The spend limit of one orchestrated run: this cap, or what a `--budget` asked for up to the override cap."""
+        return self.max_usd_per_review if requested is None else min(requested, budget.max_override_usd)
+
 
 @dataclass(frozen=True)
 class ContextConfig:

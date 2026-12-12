@@ -100,13 +100,18 @@ def plan(
     cfg: SiftConfig,
     context: str = "",
     hidden: tuple[str, ...] = (),
+    *,
+    can_orchestrate: bool = True,
 ) -> Plan:
     """`reviewable_files` are the changed files the finder reads, `hidden` the changed files it must not read, and
-    `context` the outside context block already fenced and capped."""
+    `context` the outside context block already fenced and capped. `can_orchestrate` is False for a backend with no
+    orchestrated finder."""
     label = cfg.orchestrate.label
     single = Plan("single", (Assignment(AgentConfig("pr-agent"), tuple(plan_tasks(cfg, hidden))),), "")
     if label.casefold() not in {name.casefold() for name in pr.labels}:
         return replace(single, reason=f"the PR has no `{label}` label")
+    if not can_orchestrate:
+        return replace(single, reason=f"the PR has the `{label}` label, but this backend cannot orchestrate")
     if not reviewable_files:
         return replace(single, reason="no files for the finder to review")
     areas = split_areas(reviewable_files, cfg.orchestrate.max_files_per_task)

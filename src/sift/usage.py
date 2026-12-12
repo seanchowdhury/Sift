@@ -59,6 +59,14 @@ def usage_role(key: str) -> str:
 
 
 @dataclass(frozen=True)
+class OrchestrationNote:
+    """How an orchestrated review was planned. A single review has none."""
+
+    mode: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class RunRecord:
     schema_version: int
     sift_version: str
@@ -89,9 +97,13 @@ class RunRecord:
     threads_resolved: int = 0
     threads_still_open: int = 0
     subscription_usd: float = 0.0  # notional spend: the rows a subscription paid for
+    orchestration: OrchestrationNote | None = None
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), indent=2) + "\n"
+        data = asdict(self)
+        if self.orchestration is None:
+            del data["orchestration"]  # a single review's record reads as it always has
+        return json.dumps(data, indent=2) + "\n"
 
     @classmethod
     def from_json(cls, text: str) -> RunRecord:
@@ -154,6 +166,12 @@ def _role_usage(role: str, raw: Any) -> RoleUsage:
     )
 
 
+def _orchestration(raw: Any) -> OrchestrationNote:
+    if not isinstance(raw, dict):
+        raise RecordError("`orchestration` in the run record is not an object")
+    return OrchestrationNote(_field(raw, "mode", str), _field(raw, "reason", str))
+
+
 def _parse(data: Mapping[str, Any]) -> RunRecord:
     rejected = _field(data, "rejected", dict)
     if not all(isinstance(k, str) and type(v) is int for k, v in rejected.items()):
@@ -182,6 +200,7 @@ def _parse(data: Mapping[str, Any]) -> RunRecord:
         total_usd=float(_field(data, "total_usd", (int, float))),
         subscription_usd=float(_field(data, "subscription_usd", (int, float))) if "subscription_usd" in data else 0.0,
         dry_run=_field(data, "dry_run", bool),
+        orchestration=_orchestration(data["orchestration"]) if data.get("orchestration") is not None else None,
     )
 
 
@@ -228,6 +247,7 @@ def build_record(
     check: CheckOutput | None = None,
     threads_resolved: int = 0,
     threads_still_open: int = 0,
+    orchestration: OrchestrationNote | None = None,
 ) -> RunRecord:
     rejections = Counter[str](v.verdict.kind for v in verified if isinstance(v.verdict, Rejected))
     inline = len(triage.inline) if triage else 0
@@ -261,6 +281,7 @@ def build_record(
         dry_run=dry_run,
         threads_resolved=0 if dry_run else threads_resolved,
         threads_still_open=threads_still_open,
+        orchestration=orchestration,
     )
 
 
@@ -306,6 +327,8 @@ def render_summary(record: RunRecord) -> str:
         + (" (dry run)" if record.dry_run else ""),
         "",
     ]
+    if record.orchestration:
+        lines += [f"Plan: **{record.orchestration.mode}**, {record.orchestration.reason}", ""]
     if record.outcome == "reviewed":
         lines += [
             "| Findings | |",

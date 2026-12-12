@@ -1,0 +1,87 @@
+"""`run` with the label: the plan reaches the orchestrator, the cap, the record and the review footer."""
+
+from __future__ import annotations
+
+from conftest import make_candidate, make_file, make_pr, sync
+from fake_github import BOT, FakeGitHub, finder_returning, source_file, verifier_by_title
+
+from sift.approval import Mode
+from sift.backend import Backend
+from sift.harness import FinderResult
+from sift.run import Settings, Trigger, run
+from sift.usage import RunRecord
+
+PATCH = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 61))
+
+
+def world(*labels: str, config: str = "") -> FakeGitHub:
+    return FakeGitHub(
+        make_pr(labels=labels),
+        [make_file("app/db.py", PATCH)],
+        texts={"app/db.py": source_file(), ".sift.yml": config},
+    )
+
+
+budgets: list[float] = []
+
+
+def go(gh, *, orchestrator=None, trigger=None):
+    seen = {"single": 0}
+    budgets.clear()
+    single = finder_returning([make_candidate("app/db.py", 5, title="major one")])
+
+    async def counted(*args):
+        seen["single"] += 1
+        return await single(*args)
+
+    def factory(budget):
+        budgets.append(budget.limit_usd)
+        return verifier_by_title(budget=budget)
+
+    backend = Backend("test", factory, counted, "api", orchestrator)
+    settings = Settings(mode=Mode.OFF, bot_login=BOT, github_token="tok")
+    result = sync(run)(gh, trigger or Trigger(7, manual=False), settings, backend)
+    return result, seen["single"]
+
+
+def test_a_labeled_pr_runs_the_orchestrator_under_its_own_cap_and_says_so_in_the_record_and_footer():
+
+    plans = []
+
+    async def orchestrator(pr, cfg, plan, source, token):
+        plans.append(plan)
+        return FinderResult(candidates=(make_candidate("app/db.py", 5, title="major one"),))
+
+    result, single_calls = go(world("sift:deep"), orchestrator=orchestrator)
+
+    assert single_calls == 0 and plans[0].mode == "orchestrated" and budgets == [3.0]
+    assert result.record.orchestration is not None and result.record.orchestration.mode == "orchestrated"
+    assert "label" in result.record.orchestration.reason
+    assert "orchestrated review:" in result.review.body
+    assert RunRecord.from_json(result.record.to_json()) == result.record
+
+
+def test_a_manual_budget_below_the_cap_lowers_the_orchestrated_limit():
+    async def orchestrator(pr, cfg, plan, source, token):
+        return FinderResult(candidates=(make_candidate("app/db.py", 5, title="major one"),))
+
+    result, _ = go(world("sift:deep"), orchestrator=orchestrator, trigger=Trigger(7, manual=True, budget_usd=2.0))
+    assert result.record.outcome == "reviewed" and budgets == [2.0]
+
+
+def test_a_pr_without_the_label_is_reviewed_as_before_and_its_record_has_no_orchestration():
+    async def orchestrator(pr, cfg, plan, source, token):
+        raise AssertionError("must not run")
+
+    result, single_calls = go(world(), orchestrator=orchestrator)
+
+    assert single_calls == 1 and budgets == [1.0]
+    assert result.record.orchestration is None and '"orchestration"' not in result.record.to_json()
+    assert "orchestrated" not in result.review.body
+
+
+def test_a_labeled_pr_on_a_backend_that_cannot_orchestrate_gets_the_single_review():
+    result, single_calls = go(world("sift:deep"))
+
+    assert single_calls == 1
+    assert result.record.orchestration is None

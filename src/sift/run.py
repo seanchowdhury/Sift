@@ -37,6 +37,7 @@ from sift.explain import summarize
 from sift.github import GitHubError
 from sift.harness import FinderResult
 from sift.llm import Budget, BudgetExceeded, ModelClient, token_price_usd
+from sift.plan import plan as plan_review
 from sift.render import (
     OVER_BUDGET_MARKER,
     CheckConclusion,
@@ -66,7 +67,7 @@ from sift.threads import (
     plan,
 )
 from sift.triage import FINGERPRINT_MARKER, triage
-from sift.usage import NO_ACTION, RunRecord, TriggerKind, build_record
+from sift.usage import NO_ACTION, OrchestrationNote, RunRecord, TriggerKind, build_record
 from sift.verify import MAX_CONCURRENCY, verify_all
 
 log = logging.getLogger("sift")
@@ -132,6 +133,7 @@ class Findings:
     unpriced: tuple[str, ...] = ()
     summary: PrSummary | None = None
     summary_failed: bool = False
+    plan_note: str = ""
 
     @property
     def threads_resolved(self) -> int:
@@ -456,6 +458,7 @@ async def run(
         findings: Findings | None = None,
         candidates: int = 0,
         verified: Sequence[Verified] = (),
+        orchestration: OrchestrationNote | None = None,
     ) -> RunResult:
         record = build_record(
             sift_version=__version__,
@@ -478,6 +481,7 @@ async def run(
             check=check,
             threads_resolved=findings.threads_resolved if findings else 0,
             threads_still_open=len(findings.earlier_open) if findings else 0,
+            orchestration=orchestration,
         )
         return RunResult(
             record,
@@ -520,9 +524,18 @@ async def run(
         )
     reviewable = {f.path for f in scope.files}
 
-    limit = cfg.budget.limit(trigger.budget_usd)
+    hidden = tuple(sorted({f.path for f in files} - {f.path for f in scope.finder_files}))
+    review_plan = plan_review(
+        pr, [f.path for f in scope.finder_files], cfg, hidden=hidden, can_orchestrate=backend.orchestrator is not None
+    )
+    orchestrated = review_plan.mode == "orchestrated"
+    note = OrchestrationNote(review_plan.mode, review_plan.reason) if orchestrated else None
+    if orchestrated:
+        limit = cfg.orchestrate.limit(trigger.budget_usd, cfg.budget)
+    else:
+        limit = cfg.budget.limit(trigger.budget_usd)
     metered = backend.billing == "api"
-    cost = estimate(scope.finder_files, cfg, token_price_usd) if metered else None
+    cost = estimate(scope.finder_files, cfg, token_price_usd) if metered and not orchestrated else None
     if cost and cost.usd > limit:
         reason = f"the review is estimated at ${cost.usd:.2f}, over the ${limit:.2f} budget"
         if not settings.dry_run:
@@ -534,8 +547,10 @@ async def run(
 
     budget = Budget(limit)
     client = backend.model_factory(budget)
-    hidden = tuple(sorted({f.path for f in files} - {f.path for f in scope.finder_files}))
-    finder_result = await backend.finder(pr, cfg, hidden, gh, settings.github_token)
+    if backend.orchestrator is not None and orchestrated:
+        finder_result = await backend.orchestrator(pr, cfg, review_plan, gh, settings.github_token)
+    else:
+        finder_result = await backend.finder(pr, cfg, hidden, gh, settings.github_token)
     for charge in finder_result.charges:
         budget.charge(
             "finder",
@@ -606,6 +621,7 @@ async def run(
         pr_url=pr.url,
         mechanical=len(scope.mechanical),
         unpriced=tuple(sorted({*(cost.unpriced if cost else ()), *budget.unpriced})),
+        plan_note=f"orchestrated review: {review_plan.reason}" if orchestrated else "",
     )
     if cfg.explain.summary and not coverage.no_pass_completed:
         summary = await summarize(
@@ -633,6 +649,7 @@ async def run(
         findings=findings,
         candidates=len(finder_result.candidates),
         verified=verified,
+        orchestration=note,
     )
 
 
@@ -663,6 +680,7 @@ def _render(
         unpriced=findings.unpriced,
         summary=findings.summary,
         summary_failed=findings.summary_failed,
+        plan_note=findings.plan_note,
     )
     return rendered, event
 

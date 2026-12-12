@@ -15,6 +15,7 @@ from sift.agents import AGENTS, AgentModelClient, AgentRunner, AgentSpec, subpro
 from sift.finder import pr_agent_finder
 from sift.harness import Finder
 from sift.llm import LiteLLMClient, ModelFactory
+from sift.orchestrator import Orchestrator
 from sift.usage import Billing, subscription_note
 
 
@@ -28,6 +29,7 @@ class Backend:
     model_factory: ModelFactory
     finder: Finder
     billing: Billing
+    orchestrator: Orchestrator | None = None  # None: a labeled PR still gets the single review
 
     @property
     def note(self) -> str:

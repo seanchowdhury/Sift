@@ -3,9 +3,11 @@
 Sift only learns the finder's real token count after PR-Agent exits, too late for the budget to stop it.
 So `run` compares this estimate with the budget first and does not start the finder when it is over.
 
-The constants are fitted to 22 finder runs on Sift's own PRs (PR-Agent 0.51.0, Claude Sonnet 5.5): most
-estimates landed within 10% of the real prompt tokens, all within 30%, and the 46-file PR 14 within 2%.
-They are a guess for other repositories and models.
+The prompt size per patch character and hunk is fitted to 22 finder runs on Sift's own PRs with Claude
+Sonnet 5.5 (the 46-file PR 14 within 2%). How each provider's tokenizer and models differ from that comes
+from 442 benchmark reviews across 12 finder and verifier pairs: there the estimate's median is 1.03 times the
+real cost, and 80% of reviews fall between 0.7 and 1.9 times. The constants are a guess for other
+repositories, for models these runs did not cover, and for the plain-English calls, which they did not include.
 """
 
 from __future__ import annotations
@@ -22,14 +24,40 @@ TOKENS_PER_PATCH_CHAR = 0.41
 TOKENS_PER_HUNK = 355  # PR-Agent adds context lines around each hunk
 CHARS_PER_TOKEN = 4  # for REVIEW.md, which every pass carries
 CHARS_PER_CHANGED_LINE = 40  # for a file GitHub sends without a patch
-COMPLETION_TOKENS_PER_PASS = 3000  # 23 to 6400 seen
-VERIFIER_CALLS_PER_PASS = 2
-VERIFIER_PROMPT_TOKENS = 3000
-VERIFIER_COMPLETION_TOKENS = 500
+VERIFIER_CALLS_PER_PASS = 2  # median 1.5 in the benchmark
+VERIFIER_PROMPT_TOKENS = 2000
 EXPLAIN_PROMPT_TOKENS = 700  # the plain-English instructions and up to 2,000 characters of PR context
 EXPLAIN_COMPLETION_TOKENS = 150  # the three plain-English sentences
 SUMMARY_PROMPT_TOKENS = 8000  # the PR description and up to 20,000 characters of diff
 SUMMARY_COMPLETION_TOKENS = 300
+
+
+@dataclass(frozen=True)
+class TokenProfile:
+    """How one provider's models spend tokens, as medians from the benchmark.
+
+    `prompt_scale` is the provider's tokens per character against Claude's, which the prompt constants above
+    count in. OpenAI and Gemini tokenizers need about a third and a quarter fewer. The completions vary by model
+    more than by provider: among OpenAI finders, Astra writes about 330 tokens a pass and Luna about 1,000.
+    """
+
+    prompt_scale: float
+    finder_completion_per_pass: int
+    verifier_completion_per_call: int
+
+
+PROFILES = {
+    "anthropic": TokenProfile(1.0, 1200, 500),
+    "openai": TokenProfile(0.64, 450, 120),
+    "gemini": TokenProfile(0.75, 4400, 700),  # Flash spends its thinking tokens here
+}
+DEFAULT_PROFILE = PROFILES["anthropic"]  # Claude's tokenizer counts the most tokens of the three
+
+
+def profile(model: str) -> TokenProfile:
+    """The profile of a LiteLLM model id's provider, such as `openai` in `openai/gpt-6.3-astra`."""
+    return PROFILES.get(model.split("/", 1)[0], DEFAULT_PROFILE)
+
 
 Price = Callable[[str, int, int], float | None]
 """USD for (model, prompt tokens, completion tokens), or None when the model's price is unknown."""
@@ -67,18 +95,24 @@ def estimate(files: Sequence[ChangedFile], config: SiftConfig, price: Price) -> 
         + TOKENS_PER_PATCH_CHAR * sum(chars for chars, _ in sizes)
         + TOKENS_PER_HUNK * sum(hunks for _, hunks in sizes)
     )
-    finder = price(config.roles.finder, round(passes * per_pass), passes * COMPLETION_TOKENS_PER_PASS)
+    finder_profile, verifier_profile = profile(config.roles.finder), profile(config.roles.verifier)
+    finder = price(
+        config.roles.finder,
+        round(passes * per_pass * finder_profile.prompt_scale),
+        passes * finder_profile.finder_completion_per_pass,
+    )
     calls = passes * VERIFIER_CALLS_PER_PASS
     explain_in, explain_out = (EXPLAIN_PROMPT_TOKENS, EXPLAIN_COMPLETION_TOKENS) if config.explain.findings else (0, 0)
     verifier = price(
         config.roles.verifier,
-        calls * (VERIFIER_PROMPT_TOKENS + explain_in),
-        calls * (VERIFIER_COMPLETION_TOKENS + explain_out),
+        round(calls * (VERIFIER_PROMPT_TOKENS + explain_in) * verifier_profile.prompt_scale),
+        calls * (verifier_profile.verifier_completion_per_call + explain_out),
     )
     priced = [(config.roles.finder, finder), (config.roles.verifier, verifier)]
     summarizer: float | None = 0.0
     if config.explain.summary:
-        summarizer = price(config.roles.summarizer, SUMMARY_PROMPT_TOKENS, SUMMARY_COMPLETION_TOKENS)
+        summary_in = round(SUMMARY_PROMPT_TOKENS * profile(config.roles.summarizer).prompt_scale)
+        summarizer = price(config.roles.summarizer, summary_in, SUMMARY_COMPLETION_TOKENS)
         priced.append((config.roles.summarizer, summarizer))
     unpriced = tuple(dict.fromkeys(m for m, usd in priced if usd is None))
     return Estimate(finder or 0.0, verifier or 0.0, summarizer or 0.0, unpriced)

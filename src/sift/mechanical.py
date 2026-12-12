@@ -4,7 +4,7 @@ An author decides what a PR contains, so a model asked "is this just cleanup?" c
 These rules only ever say yes when the code cannot have changed:
 
 - a rename with no line changed;
-- a file where every hunk removes and adds the same lines once blank lines and trailing whitespace are
+- a file where every run of changed lines removes and adds the same lines once blank lines and trailing whitespace are
   dropped. Leading whitespace is dropped too, but only in languages where indentation means nothing.
   Whitespace inside a line is compared exactly, so `a b` becoming `ab` is a real change.
 
@@ -44,21 +44,24 @@ def _indentation_free(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in INDENTATION_FREE
 
 
-def _hunks(patch: str) -> Iterator[tuple[list[str], list[str]]]:
-    """Each hunk's removed and added lines, without their `-` or `+`."""
+def _blocks(patch: str) -> Iterator[tuple[list[str], list[str]]]:
+    """Each run of changed lines between context lines: its removed and added lines, without their `-` or `+`.
+
+    Comparing whole hunks would miss a line moved past an unchanged one, such as a check moved after the call
+    it guards."""
     removed: list[str] = []
     added: list[str] = []
-    started = False
     for line in patch.splitlines():
-        if line.startswith("@@"):
-            if started:
-                yield removed, added
-            removed, added, started = [], [], True
-        elif line.startswith("-"):
+        if line.startswith("-"):
             removed.append(line[1:])
         elif line.startswith("+"):
             added.append(line[1:])
-    if started:
+        elif line.startswith("\\"):
+            continue  # "\ No newline at end of file"
+        elif removed or added:
+            yield removed, added
+            removed, added = [], []
+    if removed or added:
         yield removed, added
 
 
@@ -68,7 +71,7 @@ def _normalized(lines: list[str], indentation_free: bool) -> list[str]:
 
 
 def _whitespace_only(patch: str, indentation_free: bool) -> bool:
-    hunks = list(_hunks(patch))
-    return bool(hunks) and all(
-        _normalized(removed, indentation_free) == _normalized(added, indentation_free) for removed, added in hunks
+    blocks = list(_blocks(patch))
+    return bool(blocks) and all(
+        _normalized(removed, indentation_free) == _normalized(added, indentation_free) for removed, added in blocks
     )

@@ -34,7 +34,7 @@ from sift.domain import ChangedFile, Coverage, PullRequestFacts, Rejected, Triag
 from sift.estimate import estimate
 from sift.github import GitHubError
 from sift.harness import FinderResult
-from sift.llm import Budget, BudgetExceeded, ModelClient, token_cost_usd
+from sift.llm import Budget, BudgetExceeded, ModelClient, token_cost_usd, token_price_usd
 from sift.render import (
     OVER_BUDGET_MARKER,
     CheckConclusion,
@@ -128,6 +128,7 @@ class Findings:
     resolved: tuple[EarlierThread, ...] = ()
     pr_url: str = ""
     mechanical: int = 0
+    unpriced: tuple[str, ...] = ()
 
     @property
     def threads_resolved(self) -> int:
@@ -379,8 +380,9 @@ def _post_over_budget(gh: GitHubApi, pr: PullRequestFacts, bot_login: str, body:
             for c in gh.issue_comments(pr.number)
             if _is_bot(c, bot_login) and OVER_BUDGET_MARKER in (c.get("body") or "")
         ]
-        if earlier:
-            gh.update_issue_comment(earlier[-1]["id"], body)
+        comment_id = earlier[-1].get("id") if earlier else None
+        if isinstance(comment_id, int):
+            gh.update_issue_comment(comment_id, body)
         else:
             gh.create_issue_comment(pr.number, body)
     except GitHubError as error:
@@ -514,7 +516,7 @@ async def run(
     reviewable = {f.path for f in scope.files}
 
     limit = cfg.budget.limit(trigger.budget_usd)
-    cost = estimate(scope.finder_files, cfg, token_cost_usd)
+    cost = estimate(scope.finder_files, cfg, token_price_usd)
     if cost.usd > limit:
         reason = f"the review is estimated at ${cost.usd:.2f}, over the ${limit:.2f} budget"
         if not settings.dry_run:
@@ -586,6 +588,7 @@ async def run(
         thread_plan,
         pr_url=pr.url,
         mechanical=len(scope.mechanical),
+        unpriced=cost.unpriced,
     )
     check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
     if settings.dry_run:
@@ -631,6 +634,7 @@ def _render(
         threads_unresolved=findings.plan.fixed - findings.threads_resolved,
         earlier_open=findings.earlier_open,
         mechanical=findings.mechanical,
+        unpriced=findings.unpriced,
     )
     return rendered, event
 

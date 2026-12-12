@@ -46,6 +46,8 @@ def test_a_file_whose_hunks_differ_only_in_whitespace_is_mechanical(path, patch)
         ("app.js", "@@ -1,2 +1,1 @@\n-check();\n run();\n@@ -9,1 +8,2 @@\n end();\n+check();"),
         # One hunk real, one cosmetic.
         ("app.js", "@@ -1 +1 @@\n-a();  \n+a();\n@@ -9 +9 @@\n-b();\n+c();"),
+        # A line moved past an unchanged line in the same hunk.
+        ("app.js", "@@ -1,3 +1,3 @@\n-check();\n run();\n+check();"),
         # Lines reordered inside one hunk.
         ("app.js", "@@ -1,2 +1,2 @@\n-auth();\n-serve();\n+serve();\n+auth();"),
     ],

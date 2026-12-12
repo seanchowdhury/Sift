@@ -337,7 +337,8 @@ def test_config_and_guidance_come_from_the_base_commit_not_the_head():
 
 def test_finder_cost_counts_against_the_budget_so_verification_stops_and_approval_is_blocked(monkeypatch):
     # The estimate comes in under the cap, and the finder then spends more than it.
-    monkeypatch.setattr("sift.run.token_cost_usd", lambda model, prompt, completion: 0.6 if prompt == 10 else 0.0)
+    monkeypatch.setattr("sift.run.token_price_usd", lambda *args: 0.0)
+    monkeypatch.setattr("sift.run.token_cost_usd", lambda *args: 0.6)
     gh = world(config="budget:\n  max_usd_per_review: 0.5\n")
 
     class NeverCalled(LiteLLMClient):
@@ -495,7 +496,7 @@ def test_a_dry_run_record_says_it_posted_nothing():
 def pricey(monkeypatch, usd_per_token: float = 1e-4) -> None:
     """Price every model at $100 per million tokens, so the one-file PR in `world` estimates at about $3."""
     monkeypatch.setattr(
-        "sift.run.token_cost_usd", lambda model, prompt, completion: (prompt + completion) * usd_per_token
+        "sift.run.token_price_usd", lambda model, prompt, completion: (prompt + completion) * usd_per_token
     )
 
 
@@ -597,3 +598,10 @@ def test_skipping_over_the_budget_leaves_an_approval_alone_when_approvals_are_of
     gh.seed_approval(OLD_HEAD)
     go(gh, mode=Mode.OBSERVE, finder=spying_finder([]))
     assert gh.dismissed == []
+
+
+def test_a_model_with_no_known_price_is_reviewed_and_the_review_says_the_cost_was_not_checked(monkeypatch):
+    monkeypatch.setattr("sift.run.token_price_usd", lambda *args: None)
+    gh = world(config="roles:\n  finder: acme/unknown\n")
+    go(gh)
+    assert "no price known for acme/unknown" in gh.created[0]["body"]

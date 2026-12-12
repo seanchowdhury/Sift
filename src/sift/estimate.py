@@ -27,14 +27,17 @@ VERIFIER_CALLS_PER_PASS = 2
 VERIFIER_PROMPT_TOKENS = 3000
 VERIFIER_COMPLETION_TOKENS = 500
 
-Price = Callable[[str, int, int], float]
-"""USD for (model, prompt tokens, completion tokens)."""
+Price = Callable[[str, int, int], float | None]
+"""USD for (model, prompt tokens, completion tokens), or None when the model's price is unknown."""
 
 
 @dataclass(frozen=True)
 class Estimate:
+    """`unpriced` names the models with no known price. Their part counts as $0, so the review was not checked."""
+
     finder_usd: float
     verifier_usd: float
+    unpriced: tuple[str, ...] = ()
 
     @property
     def usd(self) -> float:
@@ -61,4 +64,7 @@ def estimate(files: Sequence[ChangedFile], config: SiftConfig, price: Price) -> 
     finder = price(config.roles.finder, round(passes * per_pass), passes * COMPLETION_TOKENS_PER_PASS)
     calls = passes * VERIFIER_CALLS_PER_PASS
     verifier = price(config.roles.verifier, calls * VERIFIER_PROMPT_TOKENS, calls * VERIFIER_COMPLETION_TOKENS)
-    return Estimate(finder, verifier)
+    unpriced = tuple(
+        dict.fromkeys(m for m, usd in ((config.roles.finder, finder), (config.roles.verifier, verifier)) if usd is None)
+    )
+    return Estimate(finder or 0.0, verifier or 0.0, unpriced)

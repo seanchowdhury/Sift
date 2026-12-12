@@ -173,6 +173,11 @@ def test_the_over_budget_comment_gives_the_command_to_run_it_anyway():
     assert OVER_BUDGET_MARKER in body
 
 
+def test_the_suggested_budget_stops_at_the_cap_when_the_cap_covers_the_estimate():
+    body = over_budget_comment(9.0, 1.0, 10.0, mechanical=0)
+    assert "/sift review --budget 10" in body and "Split the PR" not in body
+
+
 def test_the_over_budget_comment_says_when_no_comment_can_allow_enough():
     body = over_budget_comment(30.0, 1.0, 10.0, mechanical=0)
     assert "/sift review --budget" not in body and "budget.max_override_usd" in body

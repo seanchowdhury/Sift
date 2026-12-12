@@ -59,5 +59,8 @@ def test_finder_and_verifier_are_priced_at_their_own_models():
     assert result.usd == result.finder_usd + result.verifier_usd > 0
 
 
-def test_an_unpriced_model_estimates_nothing_so_it_never_blocks():
-    assert estimate([make_file("a.py", patch(5000))], CONFIG, lambda *_: 0.0).usd == 0
+def test_an_unpriced_model_estimates_nothing_and_is_named():
+    result = estimate(
+        [make_file("a.py", patch(5000))], CONFIG, lambda model, *_: None if model == "acme/finder" else 0.5
+    )
+    assert (result.usd, result.unpriced) == (0.5, ("acme/finder",))

@@ -83,18 +83,24 @@ def extract_json(text: str) -> dict:
     raise ValueError("the model reply had no JSON object")
 
 
-def token_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Price a token count: PR-Agent's usage, which its JSON reports without a cost, or an estimate."""
+def token_price_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
+    """Price a token count, or None when LiteLLM knows no price for the model."""
     import litellm
 
     try:
         prompt, completion = litellm.cost_per_token(
             model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens
         )
-        return float(prompt + completion)
-    except Exception:
-        log.warning("no price known for %s; its tokens are not counted", model)
-        return 0.0
+    except Exception as error:
+        log.warning("no price known for %s: %s", model, error)
+        return None
+    return float(prompt + completion)
+
+
+def token_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    """Price PR-Agent's usage, which its JSON reports without a cost. An unknown price counts as nothing spent,
+    which README's budget section says."""
+    return token_price_usd(model, prompt_tokens, completion_tokens) or 0.0
 
 
 class LiteLLMClient:

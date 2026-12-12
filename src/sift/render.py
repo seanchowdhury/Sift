@@ -159,13 +159,15 @@ def render_review(
     threads_unresolved: int = 0,
     earlier_open: Sequence[str] = (),
     mechanical: int = 0,
+    unpriced: Sequence[str] = (),
 ) -> RenderedReview:
     """`approval_sha` is the commit named in the hidden approval marker, set only when this review approves.
 
     `threads_resolved` counts fixed threads Sift resolved, `threads_unresolved` fixed ones it could not resolve, and
     `earlier_open` holds one markdown line per earlier finding that still counts, so this review shows the whole
     current state and Sift can hide its older reviews. `mechanical` counts files left out because they were only
-    renamed or changed only in whitespace.
+    renamed or changed only in whitespace. `unpriced` names models with no known price, so the cost estimate
+    before the review could not check them against the budget.
     """
     comments: list[InlineComment] = []
     outside: list[Finding] = []
@@ -234,6 +236,8 @@ def render_review(
         notes.append(f"{triage.rejected} rejected on verification")
     if mechanical:
         notes.append(f"{mechanical} file(s) left out: renamed or changed only in whitespace")
+    if unpriced:
+        notes.append(f"no price known for {', '.join(unpriced)}, so the cost was not checked before this review")
     if notes:
         sections.append("<sub>" + " · ".join(notes) + "</sub>")
     marker = _marker_for(action, approval_sha)
@@ -256,9 +260,9 @@ def over_budget_comment(estimate_usd: float, limit_usd: float, max_override_usd:
         parts.append(
             f"That already leaves out {mechanical} file(s) that were only renamed or changed only in whitespace."
         )
-    suggested = math.ceil(estimate_usd * OVERRIDE_HEADROOM)
-    if suggested <= max_override_usd:
-        command = f"/sift review --budget {suggested}"
+    suggested = min(math.ceil(estimate_usd * OVERRIDE_HEADROOM), max_override_usd)
+    if estimate_usd <= max_override_usd:
+        command = f"/sift review --budget {suggested:g}"
         parts.append(f"Someone with write access can run it anyway with this comment:\n\n```\n{command}\n```")
         parts.append(f"<sub>A comment can allow up to ${max_override_usd:.2f} (`budget.max_override_usd`).</sub>")
     else:

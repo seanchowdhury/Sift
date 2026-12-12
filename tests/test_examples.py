@@ -32,6 +32,10 @@ def test_example_workflow_reads_approvals_from_the_variable_and_skips_forks():
     assert workflow["permissions"] == {"contents": "write", "pull-requests": "write", "checks": "write"}
 
 
+def _uses(step: dict, action: str) -> bool:
+    return step.get("uses", "").partition("@")[0] == action
+
+
 def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
     action = yaml.safe_load((ROOT / "action.yml").read_text())
     assert set(action["inputs"]) == {
@@ -49,7 +53,7 @@ def test_action_declares_the_documented_inputs_and_installs_from_its_own_path():
     assert action["inputs"]["approvals"]["default"] == ""
     steps = action["runs"]["steps"]
     assert action["runs"]["using"] == "composite"
-    minting = [s for s in steps if s.get("uses") == "actions/create-github-app-token@v1"]
+    minting = [s for s in steps if _uses(s, "actions/create-github-app-token")]
     assert len(minting) == 1 and minting[0]["if"] == "inputs.app-id != ''"
     assert any('pip install "${{ github.action_path }}"' in s.get("run", "") for s in steps)
     (final,) = [s for s in steps if s.get("run") == "sift"]
@@ -70,7 +74,7 @@ def test_action_uploads_the_run_record_even_after_a_failure_but_only_when_it_exi
     assert action["inputs"]["record-retention-days"]["default"] == "90"
     (run_step,) = [s for s in steps if s.get("run") == "sift"]
     (look,) = [s for s in steps if s.get("id") == "record"]
-    (upload,) = [s for s in steps if s.get("uses") == "actions/upload-artifact@v4"]
+    (upload,) = [s for s in steps if _uses(s, "actions/upload-artifact")]
     assert steps.index(run_step) < steps.index(look) < steps.index(upload)
     assert look["if"] == "always()"
     assert upload["if"] == "always() && steps.record.outputs.exists == 'true'"

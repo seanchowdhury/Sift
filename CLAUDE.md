@@ -14,6 +14,10 @@ Route each approved edit by who it helps:
 
 Skip reflect only for a one-line answer or when the user says to skip it.
 
+## Before you push
+
+Read `REVIEW.md` and check your new code against each rule. Sift's own review applies those rules to every PR here, and agents keep breaking the same few, such as blocking GitHub calls inside async code, broad excepts that only log, and model or GitHub JSON used without an `isinstance` check.
+
 ## Testing a Sift change live (only when asked)
 
 Do this only when the user asks for a live test. It is not part of the normal flow for a PR.

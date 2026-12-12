@@ -91,7 +91,10 @@ def finder_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> f
 
 
 class LiteLLMClient:
-    def __init__(self, budget: Budget, *, timeout: float = 90.0, max_tokens: int = 1024):
+    """`max_tokens` covers the model's thinking as well as its answer. Thinking models such as Gemini 4 used
+    all of a 1024-token limit on thinking and returned no answer, so the limit is far above the answer's size."""
+
+    def __init__(self, budget: Budget, *, timeout: float = 180.0, max_tokens: int = 8192):
         self.budget = budget
         self.timeout = timeout
         self.max_tokens = max_tokens

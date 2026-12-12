@@ -16,6 +16,9 @@ on:
       max_usd:
         description: Spend cap for this run's reviews, in USD (the judge has its own $4 cap)
         default: '31'
+      rerun:
+        description: Space-separated mapping names whose earlier results are dropped and run again
+        default: ''
       fresh:
         description: Ignore results from earlier runs on this branch
         type: boolean
@@ -69,6 +72,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
+          RERUN: ${{ inputs.rerun }}
         run: |
           for id in $(gh run list -R "$GITHUB_REPOSITORY" --workflow benchmark.yml --branch "$BRANCH" \
                         --status completed --limit 10 --json databaseId -q '.[].databaseId'); do
@@ -76,6 +80,9 @@ jobs:
               echo "reusing results from run $id"
               cp -r previous/results . 2>/dev/null || true
               cp previous/judgments.json . 2>/dev/null || true
+              for m in $RERUN; do
+                case "$m" in *[!A-Za-z0-9-]*) echo "skipping bad mapping name $m";; *) rm -rf "results/$m"; echo "dropped earlier results for $m";; esac
+              done
               break
             fi
           done

@@ -317,6 +317,8 @@ def main(argv: Sequence[str] | None = None, *, make_client: Callable[[Budget], M
     parser.add_argument("--judge-model", default=DEFAULT_JUDGE)
     parser.add_argument("--judge-budget", type=float, default=5.0, help="USD limit for judge calls")
     parser.add_argument("--cache", type=Path, default=None)
+    parser.add_argument("--limit", type=int, help="score only the first N cases, so mappings run on fewer PRs compare "
+                        "on the same ones")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
 
@@ -325,9 +327,13 @@ def main(argv: Sequence[str] | None = None, *, make_client: Callable[[Budget], M
         make_client = LiteLLMClient
     cases = load_cases(args.cases)
     outcomes = load_outcomes(args.results)
-    unknown = sorted({o.case for o in outcomes} - cases.keys())
-    if unknown:
-        parser.error(f"outcomes for cases missing from {args.cases}: {', '.join(unknown)}")
+    if args.limit:
+        cases = dict(list(cases.items())[:args.limit])
+    outside = [o for o in outcomes if o.case not in cases]
+    if outside:
+        print(f"ignoring {len(outside)} outcome(s) for cases outside {args.cases}"
+              + (f" (first {args.limit})" if args.limit else ""))
+        outcomes = [o for o in outcomes if o.case in cases]
 
     budget = Budget(args.judge_budget)
     cache = JudgmentCache(args.cache)

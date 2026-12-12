@@ -58,8 +58,10 @@ class _Entry:
     fingerprint: str
 
     @property
-    def strength(self) -> tuple[int, float, int]:
-        return self.confirmed.severity, self.confirmed.confidence, self.candidate.finder_confidence or 0
+    def strength(self) -> tuple[bool, int, float, int]:
+        """A defect outranks any rule finding, so a group that holds a real bug is led by it and stays blocking."""
+        confirmed = self.confirmed
+        return confirmed.rule is None, confirmed.severity, confirmed.confidence, self.candidate.finder_confidence or 0
 
 
 def same_cause(a: Candidate, b: Candidate, evidence: tuple[str, str] | None = None) -> bool:

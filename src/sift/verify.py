@@ -11,6 +11,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import replace
 
 from sift.domain import Candidate, Category, Confirmed, Rejected, RejectKind, Severity, Span, Verdict, Verified
 from sift.explain import CONTEXT, VERIFIER_EXPLAIN, parse_explanation
@@ -220,6 +221,8 @@ async def verify_all(
                 log.warning("verifier failed on %s: %s", span, error)
                 return reject("error", "the verifier call failed")
         verdict = parse_verdict(answer, text, guidance, explain=explain, related_texts=[t for _, t in related])
+        if isinstance(verdict, Confirmed) and verdict.rule and not candidate.from_rules_pass:
+            verdict = replace(verdict, rule=None)
         if unreadable and isinstance(verdict, Rejected) and verdict.reason == QUOTE_NOT_FOUND:
             return reject("error", f"the quote may be in {', '.join(unreadable)}, which could not be read")
         return Verified(candidate, verdict)

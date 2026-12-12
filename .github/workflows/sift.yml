@@ -29,7 +29,7 @@ jobs:
     steps:
       # Runs this repository's own copy of the action. On pull_request that is the PR's version of Sift;
       # on issue_comment it is the default branch's version.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

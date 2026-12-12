@@ -153,7 +153,7 @@ If submitting an approval fails, for example the token lacks permission, Sift sa
 
 Models use [LiteLLM](https://docs.litellm.ai/) ids such as `anthropic/<model>` or `gemini/<model>`.
 
-- Anthropic and Gemini are the supported v1 providers. Live runs against Gemini are still to do.
+- Anthropic and Gemini are the supported v1 providers. The benchmark has run Gemini mappings; a live review on a real PR with Gemini is still to do.
 - Other LiteLLM providers should work but are untested.
 - The model ids in the examples are placeholders. Use ids your keys can call.
 
@@ -165,7 +165,7 @@ Sift pins PR-Agent to one exact version, because the JSON file it writes is the 
 - Fork PRs are skipped. Reviewing them safely needs `pull_request_target`, which Sift does not support yet.
 - Sift resolves a thread only when the verifier model quotes a line of the current code as proof of the fix. When it cannot tell, the thread stays open. It rechecks only threads whose file changed since the comment was made.
 - There is no monthly cost cap. The per-review cap works. A cap across runs needs state.
-- The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 50 PRs and found Sonnet finding with Opus verifying the best of them; Gemini mappings are not measured yet.
+- The default model pairing is a starting point. The [benchmark](benchmark/README.md) has compared Anthropic mappings on 50 PRs and found Sonnet finding with Opus verifying the best of them. Gemini Flash and Carbon mappings did no better at the same cost (see [the Gemini report](benchmark/reports/2026-12-12-gemini-25.md)).
 - A finding is recognized as a repeat by the code it quotes. If a push edits that line, a finding can post again.
 - 👎 dismisses inline comments only, and only from users with write access who are not the PR author. Findings on lines outside the diff go into the review body and cannot be dismissed.
 - The budget counts only calls that LiteLLM can price.

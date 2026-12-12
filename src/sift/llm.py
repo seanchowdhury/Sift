@@ -98,7 +98,11 @@ def finder_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> f
 
 
 class LiteLLMClient:
-    def __init__(self, budget: Budget, *, timeout: float = 90.0, max_tokens: int = 1024):
+    """`max_tokens` covers the model's thinking as well as its answer. Thinking models such as Gemini 4 used
+    all of a 1024-token limit on thinking and returned no answer, so the limit is far above the answer's size.
+    Gemini answers 503 when it is overloaded, so a call is retried twice before it counts as failed."""
+
+    def __init__(self, budget: Budget, *, timeout: float = 180.0, max_tokens: int = 8192):
         self.budget = budget
         self.timeout = timeout
         self.max_tokens = max_tokens
@@ -114,6 +118,7 @@ class LiteLLMClient:
             drop_params=True,
             max_tokens=self.max_tokens,
             timeout=self.timeout,
+            num_retries=2,
         )
         try:
             usd = float(litellm.completion_cost(completion_response=response) or 0.0)

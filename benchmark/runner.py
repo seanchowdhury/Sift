@@ -154,6 +154,19 @@ def outcome_path(output: Path, mapping: RoleMap, case: Case) -> Path:
     return output / mapping.name / (re.sub(r"[^\w.-]+", "_", case.id) + ".json")
 
 
+def unpriced(models: set[str]) -> set[str]:
+    """Models LiteLLM cannot price. Their calls would cost nothing as far as the spend cap knows."""
+    import litellm
+
+    def priced(model: str) -> bool:
+        try:
+            return sum(litellm.cost_per_token(model=model, prompt_tokens=1000, completion_tokens=1000)) > 0
+        except Exception:
+            return False
+
+    return {m for m in models if not priced(m)}
+
+
 @dataclass
 class SpendCap:
     """A limit on what one run spends on reviews.
@@ -231,6 +244,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if unknown:
             parser.error(f"unknown mapping(s): {', '.join(sorted(unknown))}")
         mappings = [m for m in mappings if m.name in args.only]
+    if missing := unpriced({model for m in mappings for model in (m.finder, m.verifier, m.summarizer)}):
+        parser.error(f"LiteLLM has no price for {', '.join(sorted(missing))}, so the spend cap cannot see its cost")
     cases = read_cases(args.cases)[: args.limit]
     cap = SpendCap(args.max_usd)
     asyncio.run(run_all(mappings, cases, args.output, os.environ["GITHUB_TOKEN"], budget_usd, args.jobs, cap))

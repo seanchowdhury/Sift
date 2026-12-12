@@ -124,7 +124,6 @@ async def test_the_agent_finder_runs_every_task_in_one_checkout_and_charges_each
         entered.append((repository, sha, token))
         yield tmp_path
 
-
     class Source:
         def compare_diff(self, base, head):
             return "the diff"

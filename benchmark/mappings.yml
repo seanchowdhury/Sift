@@ -29,3 +29,18 @@ mappings:
     finder: anthropic/claude-sonnet-5-5
     verifier: gemini/gemini-3.8-flash
     summarizer: gemini/gemini-3.8-flash
+  # Gemini's strongest model as the finder, with the best verifier so far.
+  carbon-opus:
+    finder: gemini/gemini-4-carbon
+    verifier: anthropic/claude-opus-5-5
+    summarizer: anthropic/claude-haiku-5-5
+  # Gemini's strongest model as the verifier, behind the usual finder.
+  sonnet-carbon:
+    finder: anthropic/claude-sonnet-5-5
+    verifier: gemini/gemini-4-carbon
+    summarizer: gemini/gemini-3.8-flash
+  # All Gemini Flash: the budget option.
+  flash-flash:
+    finder: gemini/gemini-3.8-flash
+    verifier: gemini/gemini-3.8-flash
+    summarizer: gemini/gemini-3.8-flash

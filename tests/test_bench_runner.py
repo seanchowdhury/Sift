@@ -7,7 +7,7 @@ from fake_github import FakeGitHub, finder_returning, source_file, verifier_by_t
 
 from benchmark.cases import select, to_case
 from benchmark.model import Case, Issue, Outcome, RoleMap
-from benchmark.runner import BenchGitHub, SpendCap, config_text, to_outcome
+from benchmark.runner import BenchGitHub, SpendCap, config_text, to_outcome, unpriced
 from sift.approval import Mode
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, parse_config
 from sift.run import Settings, Trigger, run
@@ -90,3 +90,7 @@ def test_the_spend_cap_refuses_a_review_that_could_pass_the_limit_and_frees_unus
     cap.settle(1.0, 0.2)
     assert cap.reserve(1.0)
     assert (round(cap.spent_usd, 2), cap.reserved_usd, cap.refused) == (0.2, 2.0, 1)
+
+
+def test_a_model_litellm_cannot_price_is_reported_before_anything_runs():
+    assert unpriced({"anthropic/claude-sonnet-5-5", "nobody/no-such-model"}) == {"nobody/no-such-model"}

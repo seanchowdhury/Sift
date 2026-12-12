@@ -212,7 +212,7 @@ def score_mapping(mapping: str, judged: Sequence[Judged], cases: Mapping[str, Ca
     by_role: dict[str, float] = defaultdict(float)
     for j in judged:
         for role, c in j.outcome.cost.items():
-            by_role[role] += c.usd
+            by_role[role.split(":", 1)[0]] += c.usd  # `finder:<model>/<billing>` rows count as finder
     usd = sum(by_role.values())
     seconds = [j.outcome.seconds for j in judged]
     prs = len(judged)

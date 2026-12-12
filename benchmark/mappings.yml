@@ -77,9 +77,8 @@ mappings:
     finder: anthropic/claude-sonnet-5-5
     verifier: anthropic/claude-opus-5-5
     summarizer: anthropic/claude-haiku-5-5
-    orchestrate:
-      agents:
-        - harness: pr-agent
+    review:
+      level: deep        # one PR-Agent pass per lens: 4 passes
   claude-code-only:
     finder: anthropic/claude-sonnet-5-5
     verifier: anthropic/claude-opus-5-5

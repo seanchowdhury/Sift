@@ -48,6 +48,7 @@ class RoleMap:
     verifier: str
     summarizer: str
     orchestrate: Mapping[str, Any] | None = None  # the `orchestrate:` section of .sift.yml; its cases count as labeled
+    review: Mapping[str, Any] | None = None  # the `review:` section of .sift.yml, such as `level: deep`
 
 
 @dataclass(frozen=True)

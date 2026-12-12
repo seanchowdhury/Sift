@@ -41,12 +41,13 @@ def mappings():
     return {m.name: m for m in found}, budget
 
 
-def test_the_four_orchestrated_mappings_share_the_sonnet_opus_verifier_and_summarizer():
+def test_the_four_new_mappings_share_the_sonnet_opus_verifier_and_summarizer():
     by_name, _ = mappings()
     base = by_name["sonnet-opus"]
     for name in FOUR:
         m = by_name[name]
-        assert (m.verifier, m.summarizer) == (base.verifier, base.summarizer) and m.orchestrate is not None
+        assert (m.verifier, m.summarizer) == (base.verifier, base.summarizer)
+        assert (m.orchestrate is None) == (name == "pr-agent-deep")
     assert [a["harness"] for a in by_name["pr-agent+claude-code"].orchestrate["agents"]] == ["pr-agent", "claude-code"]
     assert [a["harness"] for a in by_name["codex-only"].orchestrate["agents"]] == ["codex"]
     assert by_name["sonnet-opus"].orchestrate is None

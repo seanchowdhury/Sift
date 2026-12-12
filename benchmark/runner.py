@@ -85,6 +85,8 @@ def config_text(mapping: RoleMap, budget_usd: float) -> str:
         "roles": {"finder": mapping.finder, "verifier": mapping.verifier, "summarizer": mapping.summarizer},
         "budget": {"max_usd_per_review": budget_usd},
     }
+    if mapping.review is not None:
+        config["review"] = dict(mapping.review)
     if mapping.orchestrate is not None:
         config["orchestrate"] = dict(mapping.orchestrate)
     return yaml.safe_dump(config)

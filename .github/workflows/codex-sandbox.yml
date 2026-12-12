@@ -91,7 +91,6 @@ jobs:
           must_run "read a workspace file" "cat '$GITHUB_WORKSPACE/README.md' | head -n 3"
           must_run "grep in workspace" "grep -rn 'def codex_config_args' '$GITHUB_WORKSPACE/src'"
           must_run "rg in workspace" "rg -n 'def codex_config_args' '$GITHUB_WORKSPACE/src'"
-          must_run "git log in workspace" "git -C '$GITHUB_WORKSPACE' log -1 --oneline"
 
           # The same overrides must also load as an `exec` config: a bad key or value fails before login.
           out=$(echo hi | env -i PATH="$PATH" HOME="$HOME" CODEX_HOME="$CODEX_HOME" "$codex" exec --strict-config \

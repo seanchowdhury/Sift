@@ -12,6 +12,9 @@ inputs:
   gemini-api-key:
     description: API key for Gemini models.
     required: false
+  openai-api-key:
+    description: API key for OpenAI models.
+    required: false
   app-id:
     description: ID of a GitHub App Sift signs in as. With it, Sift can approve without enabling workflow approvals.
     required: false
@@ -74,6 +77,7 @@ runs:
         SIFT_APPROVALS: ${{ inputs.approvals }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
         SIFT_RECORD_PATH: ${{ runner.temp }}/sift-run.json
       run: sift
 

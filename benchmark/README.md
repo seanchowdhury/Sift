@@ -23,7 +23,7 @@ The usual way is the **Benchmark** workflow. Each run starts from the results of
 To run it locally:
 
 ```
-export GITHUB_TOKEN=... ANTHROPIC_API_KEY=...      # and GEMINI_API_KEY for the Gemini mappings
+export GITHUB_TOKEN=... ANTHROPIC_API_KEY=...      # plus GEMINI_API_KEY or OPENAI_API_KEY for those mappings
 python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml \
   --output results --only sonnet-opus --limit 2 --max-usd 1
 python -m benchmark.score --cases benchmark/cases.jsonl --results results \

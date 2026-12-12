@@ -32,6 +32,7 @@ jobs:
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           # Optional: sign in as a GitHub App so Sift can approve and never approves its own PRs.
           app-id: ${{ vars.SIFT_APP_ID }}
           app-private-key: ${{ secrets.SIFT_APP_PRIVATE_KEY }}

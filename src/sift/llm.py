@@ -1,7 +1,7 @@
 """Model calls for Sift's own stages (verify and intent) through LiteLLM, with a per-review budget.
 
 Any LiteLLM model id works (`anthropic/...`, `gemini/...`, `openai/...`). LiteLLM reads
-provider keys from the usual env vars such as ANTHROPIC_API_KEY and GEMINI_API_KEY.
+provider keys from the usual env vars: ANTHROPIC_API_KEY, GEMINI_API_KEY and OPENAI_API_KEY.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 # Sift architecture (v1)
 
-Sift is a low-noise pull request reviewer. It wraps the PR-Agent CLI and adds the parts PR-Agent lacks: verification of each finding, dedupe, a hard cap on inline comments, and an admin-gated approval step. It runs as a GitHub Action, reviews GitHub pull requests only, and is tested with Anthropic and Gemini models.
+Sift is a low-noise pull request reviewer. It wraps the PR-Agent CLI and adds the parts PR-Agent lacks: verification of each finding, dedupe, a hard cap on inline comments, and an admin-gated approval step. It runs as a GitHub Action, reviews GitHub pull requests only, and supports Anthropic, Gemini and OpenAI models.
 
 ## How a run works
 

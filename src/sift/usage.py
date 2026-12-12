@@ -65,6 +65,7 @@ class OrchestrationNote:
     mode: str
     reason: str
     merged: int = 0  # candidates folded into another before the verifier saw them
+    context_failed: tuple[str, ...] = ()  # providers that failed or timed out; the review still counts as complete
 
 
 @dataclass(frozen=True)
@@ -171,7 +172,10 @@ def _orchestration(raw: Any) -> OrchestrationNote:
     if not isinstance(raw, dict):
         raise RecordError("`orchestration` in the run record is not an object")
     return OrchestrationNote(
-        _field(raw, "mode", str), _field(raw, "reason", str), _field(raw, "merged", int) if "merged" in raw else 0
+        _field(raw, "mode", str),
+        _field(raw, "reason", str),
+        _field(raw, "merged", int) if "merged" in raw else 0,
+        tuple(_field(raw, "context_failed", list)) if "context_failed" in raw else (),
     )
 
 

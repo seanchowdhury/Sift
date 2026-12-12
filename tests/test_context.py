@@ -59,7 +59,7 @@ async def test_providers_run_in_parallel_and_a_failing_or_slow_one_adds_nothing(
             return (item(key="OK"),)
 
     items = await gather_items([Slow(), Broken(), Fast()], PrRefs.of(make_pr()), timeout_s=0.05)
-    assert [i.key for i in items] == ["OK"]
+    assert [i.key for i in items.items] == ["OK"] and set(items.failed) == {"slow", "broken"}
     assert "context provider broken gave nothing" in caplog.text and "context provider slow gave nothing" in caplog.text
 
 
@@ -79,8 +79,8 @@ def test_the_block_never_passes_the_cap_and_marks_a_cut():
 async def test_the_block_uses_a_fresh_random_fence_each_time():
     pr = make_pr(title="T", body="B")
     first, second = await context_block(pr, ["pr-description"], 2000), await context_block(pr, ["pr-description"], 2000)
-    assert first.split("<context-")[1][:16] != second.split("<context-")[1][:16]
-    assert await context_block(pr, [], 2000) == ""
+    assert first.text.split("<context-")[1][:16] != second.text.split("<context-")[1][:16]
+    assert (await context_block(pr, [], 2000)).text == ""
 
 
 def test_the_approval_intent_check_takes_no_context():

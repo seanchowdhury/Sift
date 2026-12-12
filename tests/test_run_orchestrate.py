@@ -126,3 +126,21 @@ def test_a_task_skipped_for_budget_marks_the_review_incomplete():
     result, _ = go(world("sift:deep"), orchestrator=orchestrator)
     assert any("skipped" in problem for problem in result.record.incomplete)
     assert "finder task(s) skipped" in result.review.body
+
+
+def test_a_failed_context_provider_is_noted_in_the_record_and_footer_without_making_the_review_incomplete(monkeypatch):
+    from sift.context import ContextBlock
+
+    async def failing(pr, names, max_chars):
+        return ContextBlock("", ("jira",))
+
+    monkeypatch.setattr("sift.run.context_block", failing)
+
+    async def orchestrator(pr, cfg, plan, source, token, limit):
+        return FinderResult(candidates=(make_candidate("app/db.py", 5, title="major one"),))
+
+    result, _ = go(world("sift:deep"), orchestrator=orchestrator)
+    assert result.record.orchestration.context_failed == ("jira",)
+    assert "context from jira was unavailable" in result.review.body
+    assert "incomplete" not in result.review.body and result.record.incomplete == ()
+    assert RunRecord.from_json(result.record.to_json()) == result.record

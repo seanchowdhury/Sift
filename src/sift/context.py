@@ -60,6 +60,20 @@ class PrRefs:
         return cls(pr.base_repo, pr.number, pr.title, pr.body, tuple(linked_issues(pr.body, pr.number)))
 
 
+@dataclass(frozen=True)
+class ContextResult:
+    """What the providers gave, and the names of the ones that failed or ran out of time."""
+
+    items: tuple[ContextItem, ...] = ()
+    failed: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ContextBlock:
+    text: str
+    failed: tuple[str, ...] = ()
+
+
 class ContextProvider(Protocol):
     @property
     def name(self) -> str: ...
@@ -84,17 +98,21 @@ PROVIDERS: Mapping[str, ContextProvider] = {p.name: p for p in (PrDescriptionPro
 
 async def gather_items(
     providers: Sequence[ContextProvider], refs: PrRefs, timeout_s: float = PROVIDER_TIMEOUT_S
-) -> list[ContextItem]:
-    """Every provider's items, fetched in parallel. A provider that fails or is too slow adds nothing."""
+) -> ContextResult:
+    """Every provider's items, fetched in parallel. A provider that fails or is too slow adds nothing, and is
+    named in `failed` so the review can say so."""
 
-    async def one(provider: ContextProvider) -> Sequence[ContextItem]:
+    async def one(provider: ContextProvider) -> tuple[Sequence[ContextItem], str | None]:
         try:
-            return await asyncio.wait_for(provider.fetch(refs), timeout_s)
+            return await asyncio.wait_for(provider.fetch(refs), timeout_s), None
         except Exception as error:  # a provider is an extension point; its failure must not stop the review
             log.warning("context provider %s gave nothing: %s", provider.name, error or type(error).__name__)
-            return ()
+            return (), provider.name
 
-    return [item for items in await asyncio.gather(*(one(p) for p in providers)) for item in items]
+    results = await asyncio.gather(*(one(p) for p in providers))
+    return ContextResult(
+        tuple(item for items, _ in results for item in items), tuple(name for _, name in results if name)
+    )
 
 
 def render_context(items: Sequence[ContextItem], max_chars: int, fence: str) -> str:
@@ -122,10 +140,14 @@ def render_context(items: Sequence[ContextItem], max_chars: int, fence: str) -> 
     return opening + text + closing
 
 
-async def context_block(pr: PullRequestFacts, names: Sequence[str], max_chars: int) -> str:
-    """The block for the configured providers. Empty when none gave anything."""
-    items = await gather_items([PROVIDERS[name] for name in names], PrRefs.of(pr))
-    return render_context(items, max_chars, secrets.token_hex(8))
+async def context_block(pr: PullRequestFacts, names: Sequence[str], max_chars: int) -> ContextBlock:
+    """The block for the configured providers. Empty text when none gave anything."""
+    result = await gather_items([PROVIDERS[name] for name in names], PrRefs.of(pr))
+    return ContextBlock(render_context(result.items, max_chars, secrets.token_hex(8)), result.failed)
+
+
+def unavailable_note(failed: Sequence[str]) -> str:
+    return "; ".join(f"context from {name} was unavailable" for name in failed)
 
 
 def linked_issues(text: str, own_number: int) -> list[int]:

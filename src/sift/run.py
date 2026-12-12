@@ -30,7 +30,7 @@ from sift.approval import (
 )
 from sift.backend import Backend
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
-from sift.context import PrDescription, context_block
+from sift.context import PrDescription, context_block, unavailable_note
 from sift.domain import ChangedFile, Coverage, PrSummary, PullRequestFacts, Rejected, Triage, Verified
 from sift.estimate import estimate
 from sift.explain import summarize
@@ -532,8 +532,10 @@ async def run(
         pr, [f.path for f in scope.finder_files], cfg, hidden=hidden, can_orchestrate=backend.orchestrator is not None
     )
     orchestrated = review_plan.mode == "orchestrated"
+    context_failed: tuple[str, ...] = ()
     if orchestrated:
-        block = await context_block(pr, cfg.context.providers, cfg.context.max_chars)
+        gathered = await context_block(pr, cfg.context.providers, cfg.context.max_chars)
+        block, context_failed = gathered.text, gathered.failed
         review_plan = plan_review(
             pr,
             [f.path for f in scope.finder_files],
@@ -542,7 +544,7 @@ async def run(
             hidden,
             can_orchestrate=backend.orchestrator is not None,
         )
-    note = OrchestrationNote(review_plan.mode, review_plan.reason) if orchestrated else None
+    note = OrchestrationNote(review_plan.mode, review_plan.reason, 0, context_failed) if orchestrated else None
     if orchestrated:
         limit = cfg.orchestrate.limit(trigger.budget_usd, cfg.budget)
     else:
@@ -580,7 +582,9 @@ async def run(
     candidates = finder_result.candidates
     if orchestrated:
         candidates = tuple(merge_candidates(candidates))
-        note = OrchestrationNote(review_plan.mode, review_plan.reason, len(finder_result.candidates) - len(candidates))
+        note = OrchestrationNote(
+            review_plan.mode, review_plan.reason, len(finder_result.candidates) - len(candidates), context_failed
+        )
     verified = await verify_all(
         candidates,
         model=cfg.roles.verifier,
@@ -638,7 +642,11 @@ async def run(
         pr_url=pr.url,
         mechanical=len(scope.mechanical),
         unpriced=tuple(sorted({*(cost.unpriced if cost else ()), *budget.unpriced})),
-        plan_note=f"orchestrated review: {review_plan.reason}" if orchestrated else "",
+        plan_note=" · ".join(
+            filter(None, (f"orchestrated review: {review_plan.reason}", unavailable_note(context_failed)))
+        )
+        if orchestrated
+        else "",
     )
     if cfg.explain.summary and not coverage.no_pass_completed:
         summary = await summarize(

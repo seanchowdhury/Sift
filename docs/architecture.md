@@ -77,7 +77,7 @@ class Finding:                                         # a confirmed, deduped, s
 
 @dataclass(frozen=True)
 class Triage:
-    inline: tuple[Finding, ...]       # at most review.max_inline_findings
+    inline: tuple[Finding, ...]       # every major/blocker, then lower severities up to review.max_inline_findings
     summary: tuple[Finding, ...]      # confirmed but over the cap or under min_severity
     repeats: int; dismissed: int; rejected: int
 ```

@@ -41,7 +41,7 @@ The scorer asks a judge model (`anthropic/claude-sonnet-5-5` by default) which k
 | Column | Meaning |
 | --- | --- |
 | Recall | Known bugs described by a posted finding, inline or in the collapsed list. |
-| Inline recall | Known bugs described by an inline comment. |
+| Inline recall | Known bugs described by an inline comment. Major and blocker findings always post inline, so only minor and nit findings can lose a slot to the cap. The three reports up to `2026-12-12-anthropic-50-opus-finder.md` ran with every severity under the cap, so their inline recall is not comparable with later runs. |
 | Candidate recall | Known bugs described by any finder candidate, before the verifier. The gap to Recall is what the verifier threw away. |
 | Precision | Posted findings that describe a known bug, over all posted findings. |
 | Unmatched/PR | Posted findings per PR that describe no known bug. Some may be real bugs the dataset does not list, so this is an upper bound on noise. |

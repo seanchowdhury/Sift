@@ -43,9 +43,18 @@ def go(gh, candidates=(), *, mode=Mode.OFF, trigger=None, intent="new", model=No
                      find=finder or finder_returning(candidates))
 
 
+def test_posts_every_major_finding_inline_past_the_cap():
+    gh = world()
+    go(gh, [issue(n * 5, "major") for n in range(1, 8)])
+
+    (review,) = gh.created
+    assert len(review["comments"]) == 7
+    assert "not posted inline" not in review["body"]
+
+
 def test_posts_one_review_with_capped_inline_comments_and_a_failing_check():
     gh = world()
-    candidates = [issue(n * 5, "major") for n in range(1, 7)] + [issue(50, "blocker")]
+    candidates = [issue(n * 5, "minor") for n in range(1, 7)] + [issue(50, "blocker")]
     result = go(gh, candidates)
 
     (review,) = gh.created

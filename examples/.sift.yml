@@ -17,7 +17,8 @@ roles:
 review:
   # quick: one finder pass. standard: two passes. deep: one pass per lens.
   level: standard
-  # Findings posted as inline comments. The rest go into a collapsed list in the review body.
+  # Findings posted as inline comments. Major and blocker findings always post inline, even past this cap.
+  # Minor and nit findings fill the slots they leave. The rest go into a collapsed list in the review body.
   max_inline_findings: 5
   # Findings below this severity never post inline. One of: blocker, major, minor, nit.
   min_severity: minor

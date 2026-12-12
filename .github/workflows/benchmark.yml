@@ -109,7 +109,7 @@ jobs:
           ARGS: ${{ steps.plan.outputs.args }}
           MAX_USD: ${{ inputs.max_usd || '31' }}
         # $ARGS is built above from mapping names and a number; word splitting is intended.
-        run: python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml --output results --jobs 4 --max-usd "$MAX_USD" $ARGS
+        run: python -m benchmark.runner --cases benchmark/cases.jsonl --mappings benchmark/mappings.yml --output results --jobs 1 --max-usd "$MAX_USD" $ARGS
 
       - name: Score
         if: always()

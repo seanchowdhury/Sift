@@ -21,6 +21,7 @@ from sift.agents import AGENTS, AgentRunner, subprocess_agent
 from sift.approval import Mode
 from sift.backend import Backend, BackendError, api_backend, backend_for
 from sift.github import GitHub
+from sift.render import secret_values
 from sift.report import build_report
 from sift.run import RunResult, Settings, Trigger, run, trigger_kind, utc_now
 from sift.threads import Resolve, ThreadPlan
@@ -210,6 +211,7 @@ def settings_from(env: Mapping[str, str], token: str, *, dry_run: bool) -> Setti
         bot_login=env.get("SIFT_BOT_LOGIN") or DEFAULT_BOT_LOGIN,
         github_token=token,
         dry_run=dry_run,
+        secrets=secret_values(env, [token]),
     )
 
 

@@ -615,3 +615,40 @@ def test_a_verifier_call_with_no_known_price_is_named_in_the_review():
 
     record_of(gh, [issue(5)], factory=factory)
     assert "no price known for acme/mystery" in gh.created[0]["body"]
+
+
+KEY = "sk-fake-0123456789abcdef"
+
+
+def test_a_known_secret_in_a_finding_is_redacted_inline_and_in_the_summary_and_check():
+    gh = world()
+    leaky = [
+        make_candidate(
+            "app/db.py", n * 5, title=f"minor {n} {KEY}", body=f"leaks {KEY} here", suggestion=f"x = '{KEY}'"
+        )
+        for n in range(1, 6)
+    ]
+    leaky.append(make_candidate("app/db.py", 50, title=f"blocker {KEY}", body=f"token {KEY}"))
+    go(gh, leaky, secrets=frozenset({KEY}))
+
+    (review,) = gh.created
+    assert review["comments"] and "[redacted]" in review["comments"][0]["body"]
+    assert "not posted inline" in review["body"]
+    posted = [review["body"], *(c["body"] for c in review["comments"]), *(c["summary"] + c["title"] for c in gh.checks)]
+    assert all(KEY not in text for text in posted) and any("[redacted]" in t for t in posted[:1])
+
+
+def test_secret_values_take_credential_named_variables_and_skip_short_values():
+    from sift.render import redact, secret_values
+
+    env = {
+        "OPENAI_API_KEY": "sk-openai-longvalue",
+        "GH_TOKEN": "ghs_abcdefghij",
+        "MY_SECRET_THING": "hush-hush-1",
+        "ANTHROPIC_AUTH_TOKEN": "tok-anthropic-1",
+        "SHORT_TOKEN": "abc",
+        "HOME": "/home/runner-long-path",
+    }
+    secrets = secret_values(env, ["ghp_extra_token_1", "tiny"])
+    assert secrets == {"sk-openai-longvalue", "ghs_abcdefghij", "hush-hush-1", "tok-anthropic-1", "ghp_extra_token_1"}
+    assert redact("a sk-openai-longvalue b", secrets) == "a [redacted] b"

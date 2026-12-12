@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from sift.approval import (
@@ -68,6 +68,38 @@ def anchor(span: Span, visible: frozenset[int]) -> tuple[int, int | None] | None
 def clean(text: str) -> str:
     """Keep model text from pinging people or forging Sift's hidden markers."""
     return _MENTION.sub("@​", text.replace("<!--", "&lt;!--"))
+
+
+MIN_SECRET_LENGTH = 8
+REDACTED = "[redacted]"
+
+
+def secret_values(env: Mapping[str, str], extra: Iterable[str] = ()) -> frozenset[str]:
+    """Values in `env` that look like credentials (`*_API_KEY`, `*_TOKEN`, `*_SECRET*`), plus `extra`.
+    Values shorter than 8 characters are left out: redacting them would mangle ordinary text."""
+    named = (
+        value
+        for name, value in env.items()
+        if name.upper().endswith(("_API_KEY", "_TOKEN")) or "_SECRET" in name.upper()
+    )
+    return frozenset(v for v in (*named, *extra) if len(v) >= MIN_SECRET_LENGTH)
+
+
+def redact(text: str, secrets: Collection[str]) -> str:
+    """Replace every known secret in `text` with `[redacted]`, longest first so a secret holding another goes whole."""
+    for secret in sorted(secrets, key=len, reverse=True):
+        text = text.replace(secret, REDACTED)
+    return text
+
+
+def redact_review(review: RenderedReview, secrets: Collection[str]) -> RenderedReview:
+    return RenderedReview(
+        redact(review.body, secrets), tuple(replace(c, body=redact(c.body, secrets)) for c in review.comments)
+    )
+
+
+def redact_check(output: CheckOutput, secrets: Collection[str]) -> CheckOutput:
+    return replace(output, title=redact(output.title, secrets), summary=redact(output.summary, secrets))
 
 
 def _fence(code: str) -> str:

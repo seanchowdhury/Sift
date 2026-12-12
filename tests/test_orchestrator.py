@@ -210,7 +210,7 @@ async def test_a_codex_assignment_runs_uncapped_with_only_the_openai_keys_and_is
 
     cfg = parse_config(
         "orchestrate:\n  agents:\n    - harness: codex\n      model: openai/gpt-6.3-astra\n"
-        "      concerns: [concurrency, tests]"
+        "      concerns: [concurrency, tests]\n      allow_unconfined_reads: true"
     )
     result = await find(Mixed(), tmp_path, config=cfg)
 

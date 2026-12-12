@@ -48,6 +48,9 @@ from sift.render import (
     one_line,
     over_budget_comment,
     patch_lines,
+    redact,
+    redact_check,
+    redact_review,
     render_review,
 )
 from sift.scope import decide_scope
@@ -119,6 +122,7 @@ class Settings:
     bot_login: str
     github_token: str
     dry_run: bool = False
+    secrets: frozenset[str] = frozenset()  # values redacted from every model text before it is posted
 
 
 @dataclass(frozen=True)
@@ -315,7 +319,9 @@ async def _recheck(
     return dict(await asyncio.gather(*(one(thread, renamed) for thread, renamed in due)))
 
 
-def _apply_threads(gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan) -> tuple[EarlierThread, ...]:
+def _apply_threads(
+    gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan, secrets: frozenset[str]
+) -> tuple[EarlierThread, ...]:
     """Resolve and reopen threads, each with its reply. Returns the threads it resolved."""
     resolved: list[EarlierThread] = []
     for action in thread_plan.actions:
@@ -326,7 +332,7 @@ def _apply_threads(gh: GitHubApi, pr: PullRequestFacts, thread_plan: ThreadPlan)
                 resolved.append(thread)
             else:
                 gh.unresolve_thread(thread.thread_id)
-            gh.reply_to_comment(pr.number, thread.comment_id, action.reply)
+            gh.reply_to_comment(pr.number, thread.comment_id, redact(action.reply, secrets))
         except GitHubError as error:
             log.warning("could not update the thread on %s:%s: %s", thread.path, thread.line, error)
     return tuple(resolved)
@@ -657,13 +663,19 @@ async def run(
             findings=result.inline + result.summary,
         )
         findings = replace(findings, summary=summary, summary_failed=summary is None)
-    check = check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block)
+    check = redact_check(
+        check_output(result, cfg.check.fail_on, coverage, rules_block=cfg.review.rules_block), settings.secrets
+    )
     if settings.dry_run:
         findings = replace(findings, resolved=tuple(a.thread for a in thread_plan.actions if isinstance(a, Resolve)))
-        rendered, event = _render(findings, action, prior, pr)
+        rendered, event = _render(findings, action, prior, pr, settings.secrets)
     else:
-        findings = replace(findings, resolved=await asyncio.to_thread(_apply_threads, gh, pr, thread_plan))
-        rendered, event, action = await asyncio.to_thread(_publish, gh, pr, findings, action, prior, check)
+        findings = replace(
+            findings, resolved=await asyncio.to_thread(_apply_threads, gh, pr, thread_plan, settings.secrets)
+        )
+        rendered, event, action = await asyncio.to_thread(
+            _publish, gh, pr, findings, action, prior, check, settings.secrets
+        )
         await asyncio.to_thread(_hide_older, gh, reviews, comments, findings.resolved, settings.bot_login)
     return finish(
         review=rendered,
@@ -688,24 +700,27 @@ def _approval_event(action: Action, prior: PriorApproval | None, pr: PullRequest
 
 
 def _render(
-    findings: Findings, action: Action, prior: PriorApproval | None, pr: PullRequestFacts
+    findings: Findings, action: Action, prior: PriorApproval | None, pr: PullRequestFacts, secrets: frozenset[str]
 ) -> tuple[RenderedReview, str]:
     event, approval_sha = _approval_event(action, prior, pr)
-    rendered = render_review(
-        findings.triage,
-        action,
-        findings.coverage,
-        files_reviewed=findings.files_reviewed,
-        visible=findings.visible,
-        approval_sha=approval_sha,
-        threads_resolved=findings.threads_resolved,
-        threads_unresolved=findings.plan.fixed - findings.threads_resolved,
-        earlier_open=findings.earlier_open,
-        mechanical=findings.mechanical,
-        unpriced=findings.unpriced,
-        summary=findings.summary,
-        summary_failed=findings.summary_failed,
-        plan_note=findings.plan_note,
+    rendered = redact_review(
+        render_review(
+            findings.triage,
+            action,
+            findings.coverage,
+            files_reviewed=findings.files_reviewed,
+            visible=findings.visible,
+            approval_sha=approval_sha,
+            threads_resolved=findings.threads_resolved,
+            threads_unresolved=findings.plan.fixed - findings.threads_resolved,
+            earlier_open=findings.earlier_open,
+            mechanical=findings.mechanical,
+            unpriced=findings.unpriced,
+            summary=findings.summary,
+            summary_failed=findings.summary_failed,
+            plan_note=findings.plan_note,
+        ),
+        secrets,
     )
     return rendered, event
 
@@ -717,6 +732,7 @@ def _publish(
     action: Action,
     prior: PriorApproval | None,
     check: CheckOutput,
+    secrets: frozenset[str],
 ) -> tuple[RenderedReview, str, Action]:
     """Post the review and the check. Returns what was posted, and the action that actually happened."""
     if isinstance(action, Dismiss) and prior is not None and prior.state == "approved":
@@ -726,7 +742,7 @@ def _publish(
             action = WouldNotApprove((f"could not withdraw the earlier approval: {error}",))
 
     def post(current: Action) -> tuple[RenderedReview, str]:
-        rendered, event = _render(findings, current, prior, pr)
+        rendered, event = _render(findings, current, prior, pr, secrets)
         gh.create_review(
             pr.number,
             commit_id=pr.head_sha,

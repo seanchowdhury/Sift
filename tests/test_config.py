@@ -126,6 +126,7 @@ orchestrate:
     - harness: codex
       model: openai/some-model
       concerns: [tests, concurrency]
+      allow_unconfined_reads: true
 context:
   max_chars: 500
 """
@@ -138,6 +139,7 @@ context:
     )
     assert (claude.model, claude.concerns) == ("anthropic/claude-sonnet-5-5", ("logic", "security", "api_contract"))
     assert (codex.model, codex.concerns) == ("openai/some-model", ("tests", "concurrency"))
+    assert codex.allow_unconfined_reads and not claude.allow_unconfined_reads
 
 
 @pytest.mark.parametrize(
@@ -152,6 +154,9 @@ context:
         "orchestrate:\n  agents: [{harness: codex, model: anthropic/x}]",
         "orchestrate:\n  agents: [{harness: claude-code, concerns: [speed]}]",
         "orchestrate:\n  agents: [{harness: claude-code, extra: 1}]",
+        "orchestrate:\n  agents: [{harness: codex, model: openai/x}]",
+        "orchestrate:\n  agents: [{harness: codex, model: openai/x, allow_unconfined_reads: false}]",
+        "orchestrate:\n  agents: [{harness: claude-code, allow_unconfined_reads: yes please}]",
         "orchestrate:\n  agents: [{harness: pr-agent}, {harness: pr-agent}]",
         "context:\n  providers: [jira]",
         "context:\n  max_chars: 0",
@@ -161,3 +166,8 @@ context:
 def test_bad_orchestration_config_is_rejected(text):
     with pytest.raises(ConfigError):
         parse_config(text)
+
+
+def test_codex_is_rejected_without_the_unconfined_reads_flag_and_the_error_says_why():
+    with pytest.raises(ConfigError, match="process environment.*allow_unconfined_reads"):
+        parse_config("orchestrate:\n  agents: [{harness: codex, model: openai/x}]")

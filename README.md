@@ -123,7 +123,7 @@ Every key is optional. Unknown keys are errors.
 | `orchestrate.label` | `sift:deep` | The PR label that turns on the multi-agent review. Nothing else does. |
 | `orchestrate.max_usd_per_review` | `3.0` | Spend cap for one orchestrated review. The verifier's share is reserved first. |
 | `orchestrate.max_files_per_task` | `25` | Files one task reads. A PR is split into areas, by top-level directory, to fit. |
-| `orchestrate.agents` | `pr-agent`, `claude-code` | Who reviews: `harness` (`pr-agent`, `claude-code`, `codex`), `model` and `concerns` (`logic`, `security`, `concurrency`, `api_contract`, `tests`). Codex needs `openai/<model-id>`. |
+| `orchestrate.agents` | `pr-agent`, `claude-code` | Who reviews: `harness` (`pr-agent`, `claude-code`, `codex`), `model` and `concerns` (`logic`, `security`, `concurrency`, `api_contract`, `tests`). Codex needs `openai/<model-id>`, and `allow_unconfined_reads: true` on its entry: its sandbox cannot hide the runner's files or process environment, so a prompt-injected PR could make it quote a key. Sift redacts known secrets from everything it posts, but enable Codex only for PRs whose content you trust. |
 | `context.max_chars` | `8000` | The most outside context an orchestrated finder reads. |
 | `context.providers` | `[pr-description]` | Where that context comes from. |
 

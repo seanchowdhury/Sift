@@ -60,7 +60,7 @@ LENSES = ("logic", "security", "concurrency", "api_contract")  # the default foc
 CONCERN_NAMES = (*LENSES, "tests")  # what a review can focus on, and an orchestrated agent be assigned
 HARNESSES = ("pr-agent", "claude-code", "codex")
 HARNESS_MODEL_PREFIX = {"claude-code": "anthropic/", "codex": "openai/"}
-CONTEXT_PROVIDERS = ("pr-description",)
+CONTEXT_PROVIDERS = ("pr-description", "jira")
 DEFAULT_AGENT_CONCERNS = ("logic", "security", "api_contract")
 DEFAULT_REUSE = "diff <= same_intent AND review = pass"
 
@@ -179,6 +179,8 @@ class OrchestrateConfig:
 class ContextConfig:
     max_chars: int = 8000
     providers: tuple[str, ...] = ("pr-description",)
+    jira_url: str | None = None  # such as https://acme.atlassian.net; the token comes from the environment
+    jira_projects: tuple[str, ...] = ()  # project keys a ticket key must start with; empty allows any
 
 
 @dataclass(frozen=True)
@@ -425,14 +427,24 @@ def _parse_orchestrate(raw: Mapping[str, Any]) -> OrchestrateConfig:
 
 
 def _parse_context(raw: Mapping[str, Any]) -> ContextConfig:
-    s = _section(raw, "context", {"max_chars", "providers"})
+    s = _section(raw, "context", {"max_chars", "providers", "jira_url", "jira_projects"})
     defaults = ContextConfig()
     providers = _strings(s.get("providers", list(defaults.providers)), "context.providers")
     if set(providers) - set(CONTEXT_PROVIDERS):
         raise ConfigError(f"unknown provider in `context.providers`; use: {', '.join(CONTEXT_PROVIDERS)}")
+    jira_url = s.get("jira_url")
+    if jira_url is not None and (not isinstance(jira_url, str) or not jira_url.startswith("https://")):
+        raise ConfigError("`context.jira_url` must be an https:// URL, such as https://acme.atlassian.net")
+    if "jira" in providers and not jira_url:
+        raise ConfigError("the `jira` provider needs `context.jira_url`")
+    projects = _strings(s.get("jira_projects"), "context.jira_projects")
+    if not all(re.fullmatch(r"[A-Z][A-Z0-9_]+", p) for p in projects):
+        raise ConfigError("`context.jira_projects` must list project keys in capitals, such as PAY")
     return ContextConfig(
         max_chars=_int(s.get("max_chars", defaults.max_chars), "context.max_chars", minimum=1),
         providers=tuple(dict.fromkeys(providers)),
+        jira_url=jira_url,
+        jira_projects=projects,
     )
 
 

@@ -22,6 +22,7 @@ from sift.approval import Mode
 from sift.backend import Backend, BackendError, api_backend, backend_for
 from sift.config import USER_CONFIG_PATH, USER_GUIDANCE_PATH, ConfigError, parse_config
 from sift.github import GitHub
+from sift.jira import jira_auth
 from sift.render import secret_values
 from sift.report import build_report
 from sift.run import RunResult, Settings, Trigger, approved_overrides, claim_override, run, trigger_kind, utc_now
@@ -228,6 +229,7 @@ def settings_from(
         secrets=secret_values(env, [token]),
         user_config=user_config,
         user_guidance=user_guidance,
+        jira=jira_auth(env),
     )
 
 

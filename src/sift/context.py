@@ -1,8 +1,9 @@
 """Outside context for a review: what the PR says it is for.
 
 The verifier uses it to say why a finding matters, and the summarizer to say what the PR does and why.
-An orchestrated review also gives its finders a `ContextItem` list from its `ContextProvider`s, so a source such
-as a ticket tracker can sit beside the PR description later. Everything here is written by people outside Sift's
+An orchestrated review also gives its finders a `ContextItem` list from its `ContextProvider`s: the PR description,
+and the Jira tickets the PR links when `jira` is configured. Those tickets also reach the verifier and summarizer
+of every review. Everything here is written by people outside Sift's
 control, so it reaches a model only as untrusted data, and never reaches the approval's intent check.
 """
 
@@ -12,12 +13,14 @@ import asyncio
 import logging
 import re
 import secrets
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from sift.config import ContextConfig
 from sift.domain import PullRequestFacts
 from sift.github import GitHubError
+from sift.jira import Get, JiraAuth, http_get, read_ticket, ticket_keys
 
 log = logging.getLogger("sift")
 
@@ -54,10 +57,11 @@ class PrRefs:
     title: str
     body: str
     issues: tuple[int, ...]
+    branch: str = ""
 
     @classmethod
     def of(cls, pr: PullRequestFacts) -> PrRefs:
-        return cls(pr.base_repo, pr.number, pr.title, pr.body, tuple(linked_issues(pr.body, pr.number)))
+        return cls(pr.base_repo, pr.number, pr.title, pr.body, tuple(linked_issues(pr.body, pr.number)), pr.head_ref)
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,7 @@ class ContextResult:
 class ContextBlock:
     text: str
     failed: tuple[str, ...] = ()
+    items: tuple[ContextItem, ...] = ()
 
 
 class ContextProvider(Protocol):
@@ -93,7 +98,35 @@ class PrDescriptionProvider:
         return (ContextItem(self.name, f"#{refs.number}", refs.title.strip(), refs.body.strip(), url, "background"),)
 
 
-PROVIDERS: Mapping[str, ContextProvider] = {p.name: p for p in (PrDescriptionProvider(),)}
+@dataclass(frozen=True)
+class JiraProvider:
+    """The Jira tickets the PR's title, description or branch name names, as requirements."""
+
+    url: str
+    projects: tuple[str, ...]
+    auth: JiraAuth | None
+    get: Get = http_get
+    name: str = "jira"
+
+    async def fetch(self, refs: PrRefs) -> Sequence[ContextItem]:
+        keys = ticket_keys((refs.title, refs.body, refs.branch), self.projects)
+        if not keys:
+            return ()
+        if self.auth is None:
+            raise RuntimeError("JIRA_API_TOKEN is not set")
+        auth = self.auth
+        tickets = await asyncio.gather(*(read_ticket(self.url, key, auth, self.get) for key in keys))
+        return tuple(
+            ContextItem(self.name, t.key, t.summary, t.description, t.url, "requirements") for t in tickets if t
+        )
+
+
+def providers_for(config: ContextConfig, jira: JiraAuth | None, get: Get | None = None) -> list[ContextProvider]:
+    """The configured providers, in order. The config parser makes sure `jira` comes with a URL."""
+    built: dict[str, ContextProvider] = {"pr-description": PrDescriptionProvider()}
+    if config.jira_url:
+        built["jira"] = JiraProvider(config.jira_url, config.jira_projects, jira, get or http_get)
+    return [built[name] for name in config.providers]
 
 
 async def gather_items(
@@ -140,10 +173,17 @@ def render_context(items: Sequence[ContextItem], max_chars: int, fence: str) -> 
     return opening + text + closing
 
 
-async def context_block(pr: PullRequestFacts, names: Sequence[str], max_chars: int) -> ContextBlock:
-    """The block for the configured providers. Empty text when none gave anything."""
-    result = await gather_items([PROVIDERS[name] for name in names], PrRefs.of(pr))
-    return ContextBlock(render_context(result.items, max_chars, secrets.token_hex(8)), result.failed)
+async def context_block(pr: PullRequestFacts, providers: Sequence[ContextProvider], max_chars: int) -> ContextBlock:
+    """The block for these providers, and the items it was made of. Empty text when none gave anything."""
+    result = await gather_items(providers, PrRefs.of(pr))
+    return ContextBlock(render_context(result.items, max_chars, secrets.token_hex(8)), result.failed, result.items)
+
+
+def tickets_text(items: Sequence[ContextItem]) -> str:
+    """The Jira tickets among `items`, for the verifier and summarizer, which already fence their context."""
+    return "\n\n".join(
+        f"Linked Jira ticket {item.key}: {item.title}\n{item.body}".strip() for item in items if item.source == "jira"
+    )[:MAX_CONTEXT_CHARS]
 
 
 def unavailable_note(failed: Sequence[str]) -> str:

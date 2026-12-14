@@ -92,6 +92,27 @@ def test_bad_config_is_rejected(text):
         parse_config(text)
 
 
+def test_the_user_config_overrides_the_repository_key_by_key():
+    repo = "roles:\n  finder: openai/team-model\n  verifier: openai/team-verifier\nscope:\n  ignore: [docs/]\n"
+    user = "roles:\n  finder: anthropic/my-model\nscope:\n  ignore: [fixtures/]\n"
+    cfg = parse_config(repo, user=user)
+    assert cfg.roles.finder == "anthropic/my-model"
+    assert cfg.roles.verifier == "openai/team-verifier"
+    assert cfg.scope.ignore == ("fixtures/",)
+
+
+def test_the_user_config_applies_when_the_repository_has_none():
+    assert parse_config(None, user="roles:\n  finder: anthropic/my-model\n").roles.finder == "anthropic/my-model"
+
+
+@pytest.mark.parametrize("user", ["a: [unclosed", "- a list", "roles:\n  finder: no-slash", "nope: 1"])
+def test_a_bad_user_config_is_rejected_and_named(user):
+    with pytest.raises(ConfigError):
+        parse_config(None, user=user)
+    with pytest.raises(ConfigError, match="~/.sift/config.yml"):
+        parse_config(None, user="- a list")
+
+
 def test_a_budget_comment_is_capped_by_max_override_usd():
     budget = parse_config("budget:\n  max_usd_per_review: 0.5\n  max_override_usd: 3\n").budget
     assert budget.limit(None) == 0.5

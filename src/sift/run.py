@@ -29,7 +29,7 @@ from sift.approval import (
     reuse_outcome,
 )
 from sift.backend import Backend
-from sift.config import CONFIG_PATH, GUIDANCE_PATH, ConfigError, SiftConfig, parse_config
+from sift.config import CONFIG_PATH, GUIDANCE_PATH, USER_CONFIG_PATH, ConfigError, SiftConfig, parse_config
 from sift.context import PrDescription, context_block, unavailable_note
 from sift.domain import ChangedFile, Coverage, PrSummary, PullRequestFacts, Rejected, Triage, Verified
 from sift.estimate import estimate
@@ -130,6 +130,7 @@ class Settings:
     github_token: str
     dry_run: bool = False
     secrets: frozenset[str] = frozenset()  # values redacted from every model text before it is posted
+    user_config: str | None = None  # ~/.sift/config.yml text, laid over .sift.yml; only `sift review` sets it
 
 
 @dataclass(frozen=True)
@@ -603,9 +604,12 @@ async def run(
         asyncio.to_thread(gh.file_text, GUIDANCE_PATH, pr.base_sha),
     )
     try:
-        cfg = parse_config(config_text, guidance_text)
+        cfg = parse_config(config_text, guidance_text, settings.user_config)
     except ConfigError as error:
-        reason = f"{CONFIG_PATH} on the base branch is invalid: {error}"
+        source = f"{CONFIG_PATH} on the base branch" + (
+            f" with {USER_CONFIG_PATH} over it" if settings.user_config else ""
+        )
+        reason = f"{source} is invalid: {error}"
         return finish(
             skipped=reason,
             check=await asyncio.to_thread(

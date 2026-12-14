@@ -83,6 +83,17 @@ sift review https://github.com/OWNER/REPO/pull/123 --agent claude-code
 
 `--agent claude-code` runs `claude -p` headless for every role. The finder explores a temporary checkout of the PR head with read-only file tools. The verifier and summarizer are plain completions. No API key is used: Claude Code bills your login, and Sift removes `ANTHROPIC_API_KEY` and your GitHub tokens from its environment. Models named `anthropic/...` in `.sift.yml` run as is; any other model becomes Claude Code's default for that role. The cost line shows the API-equivalent price that Claude Code reports. Your subscription pays instead, so Sift skips the pre-run estimate and `budget.max_usd_per_review` does not apply. The last line reports real spend and the notional subscription cost as two separate figures. Sift refuses `--agent claude-code` while a variable that routes Claude Code to a billed account is set (`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` or an `AWS_*` credential), because that run would not be on your login.
 
+### Your own settings
+
+`sift review` also reads `~/.sift/config.yml` when it exists. It takes the same keys as `.sift.yml`, so you can pick models or a budget for your own runs on a repository you cannot add a `.sift.yml` to. For example, to run the finder on Opus with `--agent claude-code`:
+
+```yaml
+roles:
+  finder: anthropic/claude-opus-5-5
+```
+
+Your file overrides the repository's `.sift.yml` key by key. Sections merge, so setting `roles.finder` keeps the repository's `roles.verifier`. A list replaces the repository's list whole: your `scope.ignore` is the ignore list, not an addition to it. Sift says when it reads the file, and stops before the review if the file is invalid. The GitHub Action never reads it.
+
 ## Usage tracking
 
 Every run writes a small JSON record: the outcome, the finding counts, the approval decision, the check result, and the calls, tokens and cost for each role. The action uploads it as the artifact `sift-run-<PR>-<run id>-<attempt>` and keeps it for 90 days. Set `record-retention-days` to change that. The run's summary page shows the same numbers as a table.

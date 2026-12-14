@@ -51,6 +51,8 @@ python3 -m venv <venv>
 
 Keep `".[dev]"` quoted. In zsh, an unquoted `$dir[dev]` reads as an array index.
 
+When a test checks which model an agent ran, set a model that is not that agent's default for the role. Otherwise the test still passes when Sift ignores the config, because the agent falls back to the same model.
+
 ## Before a paid benchmark run
 
 1. When a change adds a provider or new models, call PR-Agent once on each new model with an invalid key and `CONFIG__NUM_RETRIES=0`, as the finder does. Any error other than an authentication error is a bug to fix first. A request parameter one model accepts, another can reject, so checking the cheapest model is not enough.

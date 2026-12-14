@@ -209,6 +209,7 @@ class PullRequestFacts:
     title: str = ""
     body: str = ""
     head_ref: str = ""  # the PR's branch name
+    merged_at: str | None = None
 
     @property
     def is_fork(self) -> bool:

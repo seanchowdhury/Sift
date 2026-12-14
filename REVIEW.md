@@ -28,7 +28,7 @@ Any text a model wrote that ends up in a GitHub comment, review or check goes th
 A name or label a model cites, such as a REVIEW.md rule, is matched exactly against a parsed list, never with a substring check against free text. A verdict that makes a finding non-blocking must also depend on where the finding came from, such as the finder pass that raised it, and not on model text alone.
 
 ## I/O stays in the shell modules
-Only the boundary modules `run.py`, `github.py`, `llm.py`, `finder.py`, `agent_harness.py`, `agents.py`, `workspace.py`, `backend.py` and `__main__.py` may call the network, start subprocesses, touch the filesystem outside the cache or read environment variables. Other modules in `src/sift/` take what they need as arguments.
+Only the boundary modules `run.py`, `github.py`, `llm.py`, `finder.py`, `agent_harness.py`, `agents.py`, `workspace.py`, `backend.py`, `calibrate.py` and `__main__.py` may call the network, start subprocesses, touch the filesystem outside the cache or read environment variables. Other modules in `src/sift/` take what they need as arguments.
 
 ## Domain values are frozen dataclasses
 A new type that crosses a module boundary is a `@dataclass(frozen=True)`. Code must not mutate a value after a pipeline stage returns it.

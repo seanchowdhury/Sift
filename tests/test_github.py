@@ -201,3 +201,19 @@ def test_reply_to_comment_posts_to_the_replies_endpoint(gh):
     route = mock.post(f"/repos/{REPO}/pulls/7/comments/55/replies").respond(json={"id": 9})
     client.reply_to_comment(7, 55, "Fixed.")
     assert json.loads(route.calls[0].request.content) == {"body": "Fixed."}
+
+
+def test_merged_pull_numbers_stops_at_prs_updated_before_since(gh):
+    from datetime import UTC, datetime
+
+    client, mock = gh
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+    page = [
+        {"number": 3, "merged_at": "2026-01-05T00:00:00Z", "updated_at": "2026-01-06T00:00:00Z"},
+        {"number": 2, "merged_at": None, "updated_at": "2026-01-04T00:00:00Z"},
+        {"number": 1, "merged_at": "2025-12-20T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"},
+        "junk",
+    ] + [{"number": 100 + n, "merged_at": None, "updated_at": "2025-12-01T00:00:00Z"} for n in range(97)]
+    route = mock.get(f"/repos/{REPO}/pulls").respond(json=page)
+    assert client.merged_pull_numbers(since) == [3]
+    assert len(route.calls) == 1 and route.calls[0].request.url.params["state"] == "closed"

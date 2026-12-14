@@ -241,3 +241,43 @@ def verifier_by_title(intent: str = "new", **billing) -> FakeModel:
         }
 
     return FakeModel(answer, **billing)
+
+
+class FakeCalibrationGitHub:
+    """An in-memory GitHub with the reads `sift calibrate` makes on merged PRs. Writes nothing."""
+
+    def __init__(self, pr, *, comments=(), threads=(), reviews=(), commits=(), diffs=None, texts=None, merged=()):
+        self.pr = pr
+        self.comments = list(comments)
+        self.threads = list(threads)
+        self.review_list = list(reviews)
+        self.commits = list(commits)
+        self.diffs = diffs or {}
+        self.texts = texts or {}
+        self.merged = list(merged)
+        self.compared: list[tuple[str, str]] = []
+
+    def pull_request(self, number):
+        return self.pr
+
+    def review_comments(self, number):
+        return self.comments
+
+    def review_threads(self, number):
+        return self.threads
+
+    def reviews(self, number):
+        return self.review_list
+
+    def pr_commits(self, number):
+        return self.commits
+
+    def compare_diff(self, base, head):
+        self.compared.append((base, head))
+        return self.diffs.get((base, head))
+
+    def file_text(self, path, ref):
+        return self.texts.get(path)
+
+    def merged_pull_numbers(self, since):
+        return self.merged

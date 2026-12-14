@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 from collections.abc import Iterator, Mapping
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -43,6 +44,17 @@ MINIMIZE_MUTATION = (
 )
 THREAD_MUTATION = "mutation($id: ID!) {{ {name}(input: {{threadId: $id}}) {{ thread {{ id isResolved }} }} }}"
 MAX_THREAD_PAGES = 30
+MAX_PULL_PAGES = 30
+
+
+def _stamp(value: object) -> datetime | None:
+    """A GitHub timestamp, or None when it is missing or malformed."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 class GitHub:
@@ -130,6 +142,7 @@ class GitHub:
             title=str(data.get("title") or ""),
             head_ref=str(data["head"].get("ref") or ""),
             body=str(data.get("body") or ""),
+            merged_at=data["merged_at"] if isinstance(data.get("merged_at"), str) else None,
         )
 
     def changed_files(self, number: int) -> list[ChangedFile]:
@@ -170,6 +183,28 @@ class GitHub:
 
     def pr_commit_shas(self, number: int) -> list[str]:
         return [c["sha"] for c in self._paginate(f"/pulls/{number}/commits", limit=250)]
+
+    def pr_commits(self, number: int) -> list[dict]:
+        """The PR's commits, oldest first, as GitHub lists them (with `sha` and `parents`)."""
+        return list(self._paginate(f"/pulls/{number}/commits", limit=250))
+
+    def merged_pull_numbers(self, since: datetime) -> list[int]:
+        """Numbers of the PRs merged at or after `since`, most recently updated first."""
+        numbers: list[int] = []
+        for page in range(1, MAX_PULL_PAGES + 1):
+            params = {"state": "closed", "sort": "updated", "direction": "desc", "per_page": 100, "page": page}
+            batch = self._json("GET", "/pulls", params=params)
+            if not isinstance(batch, list):
+                break
+            pulls = [p for p in batch if isinstance(p, dict)]
+            for pull in pulls:
+                merged = _stamp(pull.get("merged_at"))
+                if merged and merged >= since and isinstance(pull.get("number"), int):
+                    numbers.append(pull["number"])
+            updated = [u for u in (_stamp(p.get("updated_at")) for p in pulls) if u]
+            if len(batch) < 100 or (updated and min(updated) < since):
+                break
+        return numbers
 
     def reviews(self, number: int) -> list[dict]:
         return list(self._paginate(f"/pulls/{number}/reviews"))

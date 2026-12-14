@@ -25,6 +25,7 @@ from sift.calibrate import DEFAULT_CALIBRATE_USD, Paths, apply_learned, calibrat
 from sift.calibration import render_pr, render_trend
 from sift.config import USER_CONFIG_PATH, USER_GUIDANCE_PATH, ConfigError, parse_config
 from sift.github import GitHub, GitHubError
+from sift.jira import jira_auth
 from sift.llm import Budget
 from sift.render import secret_values
 from sift.report import build_report
@@ -341,6 +342,7 @@ def settings_from(
         secrets=secret_values(env, [token]),
         user_config=user_config,
         user_guidance=user_guidance,
+        jira=jira_auth(env),
     )
 
 

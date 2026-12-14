@@ -78,7 +78,8 @@ def test_the_block_never_passes_the_cap_and_marks_a_cut():
 @sync
 async def test_the_block_uses_a_fresh_random_fence_each_time():
     pr = make_pr(title="T", body="B")
-    first, second = await context_block(pr, ["pr-description"], 2000), await context_block(pr, ["pr-description"], 2000)
+    providers = [PrDescriptionProvider()]
+    first, second = await context_block(pr, providers, 2000), await context_block(pr, providers, 2000)
     assert first.text.split("<context-")[1][:16] != second.text.split("<context-")[1][:16]
     assert (await context_block(pr, [], 2000)).text == ""
 

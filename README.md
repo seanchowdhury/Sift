@@ -108,6 +108,24 @@ review:
 
 `sift review` also reads `~/.sift/review.md` when it exists. Write it like `REVIEW.md`: plain-English rules, one `##` heading per rule. Sift adds your rules after the repository's `REVIEW.md`, so the rules pass checks both and a finding cites whichever rule it breaks. Your file never replaces the repository's rules. The GitHub Action never reads it. `sift calibrate --apply` adds the rules you accept from its suggestions to this file.
 
+### Jira tickets as context
+
+Sift can read the Jira tickets a PR links and give them to the reviewers as context. A ticket is linked when its key, such as `PAY-123`, is in the PR's title, description or branch name. Sift reads at most three tickets per review.
+
+```yaml
+context:
+  providers: [pr-description, jira]
+  jira_url: https://acme.atlassian.net
+  jira_projects: [PAY, CORE]     # recommended, so UTF-8 or SHA-256 are never looked up
+```
+
+```
+export JIRA_API_TOKEN=...      # an API token on Jira Cloud, a personal access token on Server or Data Center
+export JIRA_EMAIL=you@acme.com # Jira Cloud only
+```
+
+Sift fetches each ticket's summary and description itself. Every review gives them to the verifier and summarizer, and an orchestrated review also gives them to its finders, inside the fenced untrusted-context block. No model gets Jira access: Claude Code still runs with `--strict-mcp-config` and read-only file tools, and Sift removes `JIRA_API_TOKEN` from every agent's environment. A ticket Sift cannot read is skipped, and when Jira refuses the token the review says the Jira context was unavailable. The GitHub Action does not pass Jira credentials, so use it from `sift review` or `~/.sift/config.yml`. Anyone who opens a PR chooses which keys it names, and with `--post` the summary and findings can quote a ticket, so turn `jira` on only for repositories whose authors may read those tickets.
+
 ## Usage tracking
 
 Every run writes a small JSON record: the outcome, the finding counts, the approval decision, the check result, and the calls, tokens and cost for each role. The action uploads it as the artifact `sift-run-<PR>-<run id>-<attempt>` and keeps it for 90 days. Set `record-retention-days` to change that. The run's summary page shows the same numbers as a table.
@@ -189,7 +207,9 @@ Every key is optional. Unknown keys are errors.
 | `orchestrate.max_files_per_task` | `25` | Files one task reads. A PR is split into areas, by top-level directory, to fit. |
 | `orchestrate.agents` | `pr-agent`, `claude-code` | Who reviews: `harness` (`pr-agent`, `claude-code`, `codex`), `model` and `concerns` (`logic`, `security`, `concurrency`, `api_contract`, `tests`). Codex needs `openai/<model-id>`. Sift runs its commands in a sandbox that reads only the checkout and system tools, with no network and an empty environment, so a prompt-injected PR cannot make it read a key (a CI probe, `codex-sandbox.yml`, tests this on Linux). Sift also redacts known secrets from everything it posts. |
 | `context.max_chars` | `8000` | The most outside context an orchestrated finder reads. |
-| `context.providers` | `[pr-description]` | Where that context comes from. |
+| `context.providers` | `[pr-description]` | Where that context comes from: `pr-description`, and `jira` for the Jira tickets the PR links. |
+| `context.jira_url` | none | Your Jira site, such as `https://acme.atlassian.net`. Required for `jira`. |
+| `context.jira_projects` | `[]` | Project keys a ticket key must start with, such as `[PAY, CORE]`. Empty allows any key. |
 
 Lockfiles, build output, minified files and generated code are always ignored. Workflows, `.github/actions`, `CODEOWNERS`, `.sift.yml`, `REVIEW.md` and `.pr_agent.toml` are always protected from approval.
 

@@ -140,6 +140,7 @@ class GitHub:
             deletions=int(data.get("deletions") or 0),
             url=data["html_url"],
             title=str(data.get("title") or ""),
+            head_ref=str(data["head"].get("ref") or ""),
             body=str(data.get("body") or ""),
             merged_at=data["merged_at"] if isinstance(data.get("merged_at"), str) else None,
         )

@@ -131,6 +131,7 @@ class Settings:
     dry_run: bool = False
     secrets: frozenset[str] = frozenset()  # values redacted from every model text before it is posted
     user_config: str | None = None  # ~/.sift/config.yml text, laid over .sift.yml; only `sift review` sets it
+    user_guidance: str | None = None  # ~/.sift/review.md text, added after REVIEW.md; only `sift review` sets it
 
 
 @dataclass(frozen=True)
@@ -604,7 +605,7 @@ async def run(
         asyncio.to_thread(gh.file_text, GUIDANCE_PATH, pr.base_sha),
     )
     try:
-        cfg = parse_config(config_text, guidance_text, settings.user_config)
+        cfg = parse_config(config_text, guidance_text, settings.user_config, settings.user_guidance)
     except ConfigError as error:
         source = f"{CONFIG_PATH} on the base branch" + (
             f" with {USER_CONFIG_PATH} over it" if settings.user_config else ""
@@ -626,9 +627,8 @@ async def run(
     reviewable = {f.path for f in scope.files}
 
     hidden = tuple(sorted({f.path for f in files} - {f.path for f in scope.finder_files}))
-    review_plan = plan_review(
-        pr, [f.path for f in scope.finder_files], cfg, hidden=hidden, can_orchestrate=backend.orchestrator is not None
-    )
+    team = backend.team(cfg) if backend.orchestrator is not None else ()
+    review_plan = plan_review(pr, [f.path for f in scope.finder_files], cfg, hidden=hidden, team=team)
     orchestrated = review_plan.mode == "orchestrated"
     context_failed: tuple[str, ...] = ()
     if orchestrated:
@@ -640,7 +640,7 @@ async def run(
             cfg,
             block,
             hidden,
-            can_orchestrate=backend.orchestrator is not None,
+            team=team,
         )
     note = OrchestrationNote(review_plan.mode, review_plan.reason, 0, context_failed) if orchestrated else None
     if orchestrated:

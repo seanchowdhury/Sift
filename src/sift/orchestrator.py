@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 
 from sift.agent_harness import CodingAgentHarness
-from sift.agents import HARNESS_SPECS, AgentRunner, subprocess_agent
+from sift.agents import HARNESS_SPECS, AgentRunner, AgentSpec, subprocess_agent
 from sift.budget import FinderPool, verifier_reserve
 from sift.config import AgentConfig, SiftConfig
 from sift.domain import PullRequestFacts
@@ -36,6 +36,9 @@ log = logging.getLogger("sift")
 
 MAX_PARALLEL_TASKS = 6
 CAPPED_HARNESSES = frozenset({"claude-code"})  # the harnesses that take a spend limit for one run
+
+HarnessBuilder = Callable[[AgentConfig, SiftConfig, str], Harness]
+"""(one agent of the plan, the config, GitHub token) -> the harness that runs its tasks."""
 
 Orchestrator = Callable[[PullRequestFacts, SiftConfig, Plan, DiffSource, str, float], Awaitable[FinderResult]]
 """(pr, config, plan, where the diff comes from, GitHub token, the review's spend limit in USD). Its charges are
@@ -91,36 +94,46 @@ class MeteredHarness:
         return replace(result, candidates=tuple(replace(c, found_by=found_by) for c in result.candidates))
 
 
-def build_harness(
-    agent: AgentConfig,
-    config: SiftConfig,
-    github_token: str,
-    env: Mapping[str, str],
-    runner: AgentRunner,
-    pr_runner: Runner,
-) -> Harness:
-    max_findings = MAX_FINDINGS_PER_PASS[config.review.level]
-    if agent.harness == "pr-agent":
-        return PrAgentHarness(agent.model or config.roles.finder, max_findings, github_token, env, pr_runner)
-    spec = HARNESS_SPECS[agent.harness]
-    assert agent.model is not None and spec.start_api is not None  # the config parser guarantees both
-    model = spec.model_for("finder", agent.model, set())
-    return CodingAgentHarness(spec.start_api(model, env, runner), model, max_findings, "api", related=True)
+def api_harnesses(
+    env: Mapping[str, str], runner: AgentRunner = subprocess_agent, pr_runner: Runner = subprocess_runner
+) -> HarnessBuilder:
+    """Each agent on its own harness, billed to API keys: PR-Agent through LiteLLM, a coding agent on its key."""
+
+    def build(agent: AgentConfig, config: SiftConfig, github_token: str) -> Harness:
+        max_findings = MAX_FINDINGS_PER_PASS[config.review.level]
+        if agent.harness == "pr-agent":
+            return PrAgentHarness(agent.model or config.roles.finder, max_findings, github_token, env, pr_runner)
+        spec = HARNESS_SPECS[agent.harness]
+        assert agent.model is not None and spec.start_api is not None  # the config parser guarantees both
+        model = spec.model_for("finder", agent.model, set())
+        return CodingAgentHarness(spec.start_api(model, env, runner), model, max_findings, "api", related=True)
+
+    return build
 
 
-def orchestrator(
-    env: Mapping[str, str],
-    *,
-    runner: AgentRunner = subprocess_agent,
-    pr_runner: Runner = subprocess_runner,
-    check_out: CheckOut,
-) -> Orchestrator:
+def login_harnesses(spec: AgentSpec, env: Mapping[str, str], runner: AgentRunner = subprocess_agent) -> HarnessBuilder:
+    """Every agent on `spec`'s coding agent, billed to its login. The team is `login_team`'s, all on that agent."""
+
+    def build(agent: AgentConfig, config: SiftConfig, github_token: str) -> Harness:
+        model = spec.model_for("finder", agent.model or config.roles.finder, set())
+        max_findings = MAX_FINDINGS_PER_PASS[config.review.level]
+        return CodingAgentHarness(spec.start(model, env, runner), model, max_findings, "subscription", related=True)
+
+    return build
+
+
+def login_team(spec: AgentSpec, config: SiftConfig) -> tuple[AgentConfig, ...]:
+    """One specialist per concern in `review.focus`, and one for the REVIEW.md rules when there are any. A login
+    runs a single coding agent, so its parallel reviewers differ by what they look for, not by harness."""
+    concerns = (*config.review.concerns, *(("rules",) if config.guidance else ()))
+    return tuple(AgentConfig(spec.name, None, (concern,)) for concern in concerns)
+
+
+def orchestrator(build: HarnessBuilder, *, check_out: CheckOut) -> Orchestrator:
     async def find(
         pr: PullRequestFacts, config: SiftConfig, plan: Plan, source: DiffSource, github_token: str, limit_usd: float
     ) -> FinderResult:
-        harnesses = [
-            (a, build_harness(a.agent, config, github_token, env, runner, pr_runner)) for a in plan.assignments
-        ]
+        harnesses = [(a, build(a.agent, config, github_token)) for a in plan.assignments]
         per_task = MAX_FINDINGS_PER_PASS[config.review.level]
         reserve = verifier_reserve(limit_usd, plan.task_count, per_task)
         metered_tasks = sum(len(a.tasks) for a, h in harnesses if h.billing == "api")

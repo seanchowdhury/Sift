@@ -3,7 +3,7 @@
 The file is read from the PR's base branch, never from the head, so a PR cannot
 loosen the rules that judge it. Unknown keys are errors, so a typo in a safety
 setting is loud. `sift review` on a person's own machine also reads
-`~/.sift/config.yml`, whose keys override the repository's.
+`~/.sift/config.yml`, whose keys override the repository's, and `~/.sift/review.md`, whose rules join REVIEW.md's.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from sift.domain import DEFAULT_OFF, Category, Severity
 CONFIG_PATH = ".sift.yml"
 USER_CONFIG_PATH = "~/.sift/config.yml"
 GUIDANCE_PATH = "REVIEW.md"
+USER_GUIDANCE_PATH = "~/.sift/review.md"
 
 DEFAULT_FINDER = "openai/gpt-6.3-astra"
 DEFAULT_VERIFIER = "anthropic/claude-sonnet-5-5"
@@ -54,8 +55,9 @@ DEFAULT_IGNORE = (
 )
 
 LEVELS = ("quick", "standard", "deep")
-LENSES = ("logic", "security", "concurrency", "api_contract")
-CONCERN_NAMES = (*LENSES, "tests")  # what an orchestrated agent can be assigned
+REVIEW_TYPES = ("standard", "multi-agent")
+LENSES = ("logic", "security", "concurrency", "api_contract")  # the default focus
+CONCERN_NAMES = (*LENSES, "tests")  # what a review can focus on, and an orchestrated agent be assigned
 HARNESSES = ("pr-agent", "claude-code", "codex")
 HARNESS_MODEL_PREFIX = {"claude-code": "anthropic/", "codex": "openai/"}
 CONTEXT_PROVIDERS = ("pr-description",)
@@ -79,13 +81,19 @@ class Roles:
 
 @dataclass(frozen=True)
 class ReviewConfig:
+    type: str = "standard"  # `multi-agent` runs the orchestrated finder on every PR, not only a labeled one
     level: str = "standard"
     max_inline_findings: int = 5
     min_severity: Severity = Severity.MINOR
-    lenses: tuple[str, ...] = LENSES
+    focus: tuple[str, ...] | None = None  # None leaves each agent its concerns, and the lens tasks the four lenses
     enable: frozenset[Category] = frozenset()
     max_rule_findings: int = 3
     rules_block: bool = False
+
+    @property
+    def concerns(self) -> tuple[str, ...]:
+        """What a review with no agent of its own to follow covers: the focus, else the four lenses."""
+        return self.focus or LENSES
 
     @property
     def disabled(self) -> frozenset[Category]:
@@ -252,14 +260,29 @@ def _parse_review(raw: Mapping[str, Any]) -> ReviewConfig:
     s = _section(
         raw,
         "review",
-        {"level", "max_inline_findings", "min_severity", "lenses", "enable", "max_rule_findings", "rules_block"},
+        {
+            "type",
+            "level",
+            "max_inline_findings",
+            "min_severity",
+            "focus",
+            "lenses",
+            "enable",
+            "max_rule_findings",
+            "rules_block",
+        },
     )
+    if "lenses" in s:
+        raise ConfigError("`review.lenses` is now `review.focus`")
+    review_type = s.get("type", "standard")
+    if review_type not in REVIEW_TYPES:
+        raise ConfigError(f"`review.type` must be one of: {', '.join(REVIEW_TYPES)}")
     level = s.get("level", "standard")
     if level not in LEVELS:
         raise ConfigError(f"`review.level` must be one of: {', '.join(LEVELS)}")
-    lenses = _strings(s.get("lenses"), "review.lenses") or LENSES
-    if set(lenses) - set(LENSES):
-        raise ConfigError(f"unknown lens in `review.lenses`; use: {', '.join(LENSES)}")
+    focus = _strings(s.get("focus"), "review.focus") or None
+    if focus and set(focus) - set(CONCERN_NAMES):
+        raise ConfigError(f"unknown concern in `review.focus`; use: {', '.join(CONCERN_NAMES)}")
     enable = set()
     for name in _strings(s.get("enable"), "review.enable"):
         category = Category.parse(name)
@@ -267,10 +290,11 @@ def _parse_review(raw: Mapping[str, Any]) -> ReviewConfig:
             raise ConfigError(f"unknown category `{name}` in `review.enable`")
         enable.add(category)
     return ReviewConfig(
+        type=review_type,
         level=level,
         max_inline_findings=_int(s.get("max_inline_findings", 5), "review.max_inline_findings"),
         min_severity=_severity(s.get("min_severity", "minor"), "review.min_severity"),
-        lenses=lenses,
+        focus=tuple(dict.fromkeys(focus)) if focus else None,
         enable=frozenset(enable),
         max_rule_findings=_int(s.get("max_rule_findings", 3), "review.max_rule_findings"),
         rules_block=_bool(s.get("rules_block", False), "review.rules_block"),
@@ -432,11 +456,14 @@ def _overlay(base: Mapping[str, Any], top: Mapping[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def parse_config(text: str | None, guidance: str | None = None, user: str | None = None) -> SiftConfig:
+def parse_config(
+    text: str | None, guidance: str | None = None, user: str | None = None, user_guidance: str | None = None
+) -> SiftConfig:
     """Parse `.sift.yml` text. Missing or empty text gives the defaults.
 
     `guidance` is REVIEW.md. Its HTML comments are notes for people and never reach a model.
-    `user` is `~/.sift/config.yml`, laid over `.sift.yml` key by key; only `sift review` passes it.
+    `user` is `~/.sift/config.yml`, laid over `.sift.yml` key by key, and `user_guidance` is `~/.sift/review.md`,
+    added after REVIEW.md; only `sift review` passes them.
     """
     raw = _mapping(text, CONFIG_PATH)
     if user is not None:
@@ -467,5 +494,12 @@ def parse_config(text: str | None, guidance: str | None = None, user: str | None
         explain=_parse_explain(raw),
         orchestrate=_parse_orchestrate(raw),
         context=_parse_context(raw),
-        guidance=_HTML_COMMENT.sub("", guidance or "").strip(),
+        guidance=join_guidance(guidance, user_guidance),
     )
+
+
+def join_guidance(repository: str | None, personal: str | None) -> str:
+    """REVIEW.md's rules, then the reviewer's own. Both are rule sets of `## Rule name` sections, so the result
+    is one too."""
+    parts = (_HTML_COMMENT.sub("", text or "").strip() for text in (repository, personal))
+    return "\n\n".join(part for part in parts if part)

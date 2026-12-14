@@ -16,15 +16,20 @@ roles:
   summarizer: anthropic/claude-haiku-5-5
 
 review:
-  # quick: one finder pass. standard: two passes. deep: one pass per lens.
+  # standard: one review by the finder. multi-agent: several reviewers in parallel, each on its own concerns,
+  # as on a PR with the orchestrate.label. On `sift review --agent claude-code`, one Claude Code reviewer per
+  # concern in focus, on your login.
+  type: standard
+  # quick: one finder pass. standard: two passes, plus one for each concern outside the pairs. deep: one per concern.
   level: standard
   # Findings posted as inline comments. Major and blocker findings always post inline, even past this cap.
   # Minor and nit findings fill the slots they leave. The rest go into a collapsed list in the review body.
   max_inline_findings: 5
   # Findings below this severity never post inline. One of: blocker, major, minor, nit.
   min_severity: minor
-  # Lenses to look through: logic, security, concurrency, api_contract.
-  lenses: [logic, security, concurrency, api_contract]
+  # What to review: logic, security, concurrency, api_contract, tests. Empty: the first four, and each
+  # orchestrate agent keeps its own concerns. Set, it also narrows every agent's concerns to this list.
+  focus: []
   # Categories that are off by default (style, naming, docs, tests, speculative) can be turned on here.
   enable: []
   # Findings that cite a rule in REVIEW.md (on the base branch) get their own inline cap, after real bugs.

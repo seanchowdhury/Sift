@@ -15,8 +15,7 @@ from dataclasses import dataclass, field
 import httpx
 
 MAX_TICKETS = 3
-REQUEST_TIMEOUT_S = 15.0
-_KEY = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9_]+)-([1-9][0-9]*)(?![0-9])")
+_KEY = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9_]+)-([1-9][0-9]*)(?![A-Za-z0-9])")
 
 
 class JiraError(RuntimeError):
@@ -63,17 +62,17 @@ class Ticket:
 
 
 Get = Callable[[str, Mapping[str, str]], Awaitable[httpx.Response]]
-"""(url, headers) -> the response. A test passes a fake; Sift passes `http_get`."""
+"""(url, headers) -> the response. `run` passes its `jira_get`, which makes the network call; a test, a fake."""
 
 
-async def http_get(url: str, headers: Mapping[str, str]) -> httpx.Response:
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_S) as client:
-        return await client.get(url, headers=dict(headers))
+def project_of(key: str) -> str:
+    return key.rpartition("-")[0]
 
 
-async def read_ticket(base_url: str, key: str, auth: JiraAuth, get: Get = http_get) -> Ticket | None:
+async def read_ticket(base_url: str, key: str, auth: JiraAuth, get: Get) -> Ticket | None:
     """One ticket through Jira's REST API v2, which Cloud, Server and Data Center all serve, with the description
-    as plain text. None when there is no such ticket, or this login cannot see it."""
+    as plain text. None when there is no such ticket, or this login cannot see it. A ticket moved to another
+    project comes back under its current key, which is what `Ticket.key` holds."""
     base = base_url.rstrip("/")
     response = await get(
         f"{base}/rest/api/2/issue/{key}?fields=summary,description",
@@ -92,10 +91,13 @@ async def read_ticket(base_url: str, key: str, auth: JiraAuth, get: Get = http_g
     fields = data.get("fields") if isinstance(data, dict) else None
     if not isinstance(fields, dict):
         raise JiraError(f"Jira's answer for {key} has no fields")
+    current = data.get("key")
+    if not isinstance(current, str) or not _KEY.fullmatch(current):
+        raise JiraError(f"Jira's answer for {key} has no ticket key")
     summary, description = fields.get("summary"), fields.get("description")
     return Ticket(
-        key,
+        current,
         summary if isinstance(summary, str) else "",
         description if isinstance(description, str) else "",
-        f"{base}/browse/{key}",
+        f"{base}/browse/{current}",
     )

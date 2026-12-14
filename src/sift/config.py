@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -433,7 +434,7 @@ def _parse_context(raw: Mapping[str, Any]) -> ContextConfig:
     if set(providers) - set(CONTEXT_PROVIDERS):
         raise ConfigError(f"unknown provider in `context.providers`; use: {', '.join(CONTEXT_PROVIDERS)}")
     jira_url = s.get("jira_url")
-    if jira_url is not None and (not isinstance(jira_url, str) or not jira_url.startswith("https://")):
+    if jira_url is not None and not _site_url(jira_url):
         raise ConfigError("`context.jira_url` must be an https:// URL, such as https://acme.atlassian.net")
     if "jira" in providers and not jira_url:
         raise ConfigError("the `jira` provider needs `context.jira_url`")
@@ -446,6 +447,17 @@ def _parse_context(raw: Mapping[str, Any]) -> ContextConfig:
         jira_url=jira_url,
         jira_projects=projects,
     )
+
+
+def _site_url(value: Any) -> bool:
+    """An https URL with a host and no query or fragment, so a path appended to it stays the request's path."""
+    if not isinstance(value, str):
+        return False
+    try:
+        site = urlsplit(value)
+    except ValueError:
+        return False
+    return site.scheme == "https" and bool(site.hostname) and not site.query and not site.fragment
 
 
 def _mapping(text: str | None, where: str) -> dict[str, Any]:

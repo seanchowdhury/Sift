@@ -266,10 +266,10 @@ class FakeClaude:
         return Completed(0, json.dumps(body), "")
 
 
-def review_with_claude(monkeypatch, tmp_path, *flags, home=None, texts=None):
+def review_with_claude(monkeypatch, tmp_path, *flags, home=None, texts=None, extra_env=None, pr_fields=None):
     """`sift review PR --agent claude-code`, through the real `run`, with GitHub, git and `claude` faked."""
     patch = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 61))
-    pr = make_pr()
+    pr = make_pr(**(pr_fields or {}))
     gh = FakeGitHub(pr, [make_file("app/db.py", patch)], texts={"app/db.py": source_file(), **(texts or {})})
     gh.diffs[(pr.base_sha, pr.head_sha)] = f"diff --git a/app/db.py b/app/db.py\n{patch}\n"
     checkout_root = tmp_path / "checkout"
@@ -287,6 +287,7 @@ def review_with_claude(monkeypatch, tmp_path, *flags, home=None, texts=None):
     env = {"GITHUB_TOKEN": "tok", "XDG_CACHE_HOME": str(tmp_path / "cache"), "PATH": "/bin", "GH_TOKEN": "g"}
     if home is not None:
         env["HOME"] = str(home)
+    env.update(extra_env or {})
     code = main(["review", PR, "--agent", "claude-code", *flags], env=env, agent_runner=claude)
     return code, gh, claude, checkouts, checkout_root
 
@@ -464,3 +465,25 @@ def test_the_action_never_reads_personal_rules(tmp_path, monkeypatch):
     (home / ".sift" / "review.md").write_text("## Rule\n")
     env = actions_env(tmp_path, HOME=str(home), SIFT_RECORD_PATH=str(tmp_path / "r.json"))
     assert main([], env=env) == 0 and seen == [None]
+
+
+def test_jira_tickets_linked_from_the_pr_reach_the_verifier_but_the_agent_never_gets_jira(monkeypatch, tmp_path):
+    from test_jira import FakeJira
+
+    jira = FakeJira()
+    monkeypatch.setattr("sift.run.jira_get", jira)
+    home = user_home(
+        tmp_path, "context:\n  providers: [pr-description, jira]\n  jira_url: https://acme.atlassian.net\n"
+    )
+    code, _, claude, _, _ = review_with_claude(
+        monkeypatch,
+        tmp_path,
+        home=home,
+        extra_env={"JIRA_API_TOKEN": "jira-secret-token", "JIRA_EMAIL": "me@acme.io"},
+        pr_fields={"head_ref": "PAY-12-refunds"},
+    )
+    assert code == 0 and [url for url, _ in jira.calls][0].endswith("/issue/PAY-12?fields=summary,description")
+    completions = [c for c in claude.calls if "--json-schema" not in c["argv"]]
+    assert any("Refunds must be idempotent." in c["stdin"] for c in completions)
+    assert all("JIRA_API_TOKEN" not in c["env"] for c in claude.calls)
+    assert all("--strict-mcp-config" in c["argv"] for c in claude.calls)

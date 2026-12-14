@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from sift.agents import OTHER_SECRETS
 from sift.config import SiftConfig
 from sift.domain import Candidate, PullRequestFacts, Span
 from sift.harness import (
@@ -173,7 +174,7 @@ class PrAgentHarness:
 
     def env(self, task: ReviewTask) -> dict[str, str]:
         """PR-Agent settings for one task, as `SECTION__KEY` environment variables."""
-        env = dict(self.base_env)
+        env = {k: v for k, v in self.base_env.items() if k not in OTHER_SECRETS}
         env.update(
             {
                 "CONFIG__GIT_PROVIDER": "github",

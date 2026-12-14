@@ -24,7 +24,9 @@ log = logging.getLogger("sift")
 
 GITHUB_TOKENS = ("GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN")  # never reach an agent, whatever its billing
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY")
-STRIPPED_ENV = (*GITHUB_TOKENS, *PROVIDER_KEYS)
+OTHER_SECRETS = ("JIRA_API_TOKEN",)  # Sift's own credentials for context; no agent reads them
+ALWAYS_STRIPPED = (*GITHUB_TOKENS, *OTHER_SECRETS)
+STRIPPED_ENV = (*ALWAYS_STRIPPED, *PROVIDER_KEYS)
 COMPLETION_TIMEOUT_S = 180.0
 
 
@@ -117,7 +119,7 @@ def api_env(base: Mapping[str, str], keep: Collection[str]) -> dict[str, str]:
     """The environment of an agent billed to its own API key: `keep` is the only provider key left in it, and no
     GitHub token or route that would bill another account."""
     routes = {name for spec in AGENTS.values() for name in spec.metered_env}
-    drop = {*STRIPPED_ENV, *routes} - set(keep) | set(GITHUB_TOKENS)
+    drop = {*STRIPPED_ENV, *routes} - set(keep) | set(ALWAYS_STRIPPED)
     return {k: v for k, v in base.items() if k not in drop}
 
 
@@ -134,8 +136,8 @@ async def run_agent(
     strip: Collection[str] = STRIPPED_ENV,
 ) -> AgentReply:
     """One agent run. Any failure is an `AgentReply` with `error` set, never an exception. `strip` names the
-    variables left out of its environment, and GitHub tokens are always left out."""
-    removed = {*strip, *GITHUB_TOKENS}
+    variables left out of its environment, and GitHub and Jira tokens are always left out."""
+    removed = {*strip, *ALWAYS_STRIPPED}
     try:
         done = await runner(argv, {k: v for k, v in env.items() if k not in removed}, cwd, prompt, timeout_s)
     except TimeoutError:

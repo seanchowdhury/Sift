@@ -105,6 +105,12 @@ def test_repo_cannot_loosen_forced_settings_through_the_environment():
     assert env["CONFIG__PUBLISH_OUTPUT"] == "false" and env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
 
 
+def test_pr_agent_never_sees_the_jira_token():
+    (first, *_) = plan_tasks(parse_config(None))
+    env = PrAgentHarness.for_config(parse_config(None), "tok", base_env={"JIRA_API_TOKEN": "j" * 20}).env(first)
+    assert "JIRA_API_TOKEN" not in env
+
+
 @pytest.mark.parametrize(
     "level, expected",
     [

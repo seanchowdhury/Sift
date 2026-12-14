@@ -387,6 +387,14 @@ def test_an_invalid_user_config_stops_review_before_anything_runs(monkeypatch, t
     assert "~/.sift/config.yml is invalid" in capsys.readouterr().err
 
 
+def test_a_user_config_that_is_not_utf8_stops_review_with_a_clear_error(monkeypatch, tmp_path, capsys):
+    stub_run(monkeypatch, AssertionError("must not run"))
+    home = user_home(tmp_path, "")
+    (home / ".sift" / "config.yml").write_bytes("roles: {}\n".encode("utf-16"))
+    assert main(["review", PR], env={"GITHUB_TOKEN": "t", "HOME": str(home)}) == 2
+    assert "~/.sift/config.yml is invalid: cannot read it" in capsys.readouterr().err
+
+
 def test_the_action_never_reads_the_user_config(tmp_path, monkeypatch):
     seen = []
 

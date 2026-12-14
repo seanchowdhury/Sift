@@ -233,7 +233,7 @@ def read_user_config(env: Mapping[str, str]) -> str | None:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise ConfigError(f"cannot read it: {error}") from None
     parse_config(None, user=text)
     return text

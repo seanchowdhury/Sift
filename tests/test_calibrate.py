@@ -8,7 +8,7 @@ from fake_github import FakeCalibrationGitHub
 from fakes import FakeModel
 
 from sift.__main__ import main
-from sift.calibrate import Paths, calibrate, load_records
+from sift.calibrate import Paths, calibrate, load_cache, load_records, save_cache
 from sift.calibration import ADDRESSED_SYSTEM, CLASSIFY_SYSTEM, SAME_ISSUE_SYSTEM
 from sift.learned import LEARN_SYSTEM, Suggestion, render_learned
 from sift.llm import Budget
@@ -179,3 +179,42 @@ def test_a_judge_that_fails_on_suggestions_keeps_the_ones_already_pending(tmp_pa
 
     outcome = run(github(pr=merged_pr(number=8)), FakeModel(no_suggestions), paths, (8,))
     assert outcome.learn_failed and paths.learned.read_text() == pending
+
+
+def test_a_same_issue_judge_that_fails_records_no_miss(tmp_path):
+    gh = github()
+    gh.comments.append(inline(4, "carol", "Close the cursor", "app/db.py", 9))  # same file as Sift's finding
+
+    def no_same_issue(model, system, user):
+        return RuntimeError("timeout") if system == SAME_ISSUE_SYSTEM else judge(model, system, user)
+
+    gh.comments[0]["original_line"] = 30  # move Sift's finding off the changed lines, so only the judge can match
+    gh.texts["app/db.py"] = "query = escape(raw)\n"
+    (record,) = run(gh, FakeModel(no_same_issue), Paths(tmp_path)).records
+    assert "app/db.py" not in [m.path for m in record.misses]
+
+
+def test_apply_drops_each_decided_suggestion_before_the_next_prompt(tmp_path):
+    paths = Paths(tmp_path / ".sift")
+    paths.home.mkdir(parents=True)
+    first = Suggestion("1" * 12, "rule", "Null checks", "Check.", ())
+    second = Suggestion("2" * 12, "quiet", "", "Naming.", ())
+    paths.learned.write_text(render_learned([first, second], made_on="2026-01-10", prs=2))
+
+    def ask(prompt):
+        if paths.review.exists():  # the first answer was saved; quit at the second prompt
+            raise KeyboardInterrupt
+        return "y"
+
+    try:
+        main(["calibrate", "--apply"], {"HOME": str(tmp_path)}, token_lookup=lambda: None, ask=ask)
+    except KeyboardInterrupt:
+        pass
+    assert "Null checks" not in paths.learned.read_text() and "Naming." in paths.learned.read_text()
+
+
+def test_saving_the_cache_keeps_answers_another_run_saved_meanwhile(tmp_path):
+    paths = Paths(tmp_path)
+    save_cache(paths, {"theirs": {"a": 1}})
+    save_cache(paths, {"mine": {"b": 2}})
+    assert load_cache(paths) == {"theirs": {"a": 1}, "mine": {"b": 2}}

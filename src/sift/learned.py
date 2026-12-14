@@ -77,10 +77,16 @@ def suggestion_id(kind: Kind, name: str, text: str) -> str:
 
 
 def items(records: Sequence[PrCalibration]) -> tuple[tuple[Item, ...], tuple[Item, ...]]:
-    """The misses and the ignored or dismissed findings, newest PRs first, each with an id the model cites."""
+    """The misses and the ignored or dismissed findings, newest PRs first, each with an id the model cites.
+    Paths and texts come from PR content, so each is cut to one plain line before it can reach learned.md."""
     newest = sorted(records, key=lambda r: r.merged_at, reverse=True)
-    misses = [(r, m.path, m.issue) for r in newest for m in r.misses]
-    noise = [(r, f.path, f.title) for r in newest for f in r.findings if f.outcome in ("ignored", "dismissed")]
+    misses = [(r, _plain(m.path, MAX_TEXT), _plain(m.issue, MAX_TEXT)) for r in newest for m in r.misses]
+    noise = [
+        (r, _plain(f.path, MAX_TEXT), _plain(f.title, MAX_TEXT))
+        for r in newest
+        for f in r.findings
+        if f.outcome in ("ignored", "dismissed")
+    ]
     return (
         tuple(Item(f"m{n}", r.repository, r.pr_number, p, t) for n, (r, p, t) in enumerate(misses[:MAX_ITEMS], 1)),
         tuple(Item(f"n{n}", r.repository, r.pr_number, p, t) for n, (r, p, t) in enumerate(noise[:MAX_ITEMS], 1)),
@@ -137,7 +143,9 @@ def parse_suggestions(
             sid = suggestion_id(kind, name, text)
             if sid in decided:
                 continue
-            evidence = tuple(dict.fromkeys(f"{i.repository}#{i.pr_number} ({i.path})" for i in chosen))
+            evidence = tuple(
+                dict.fromkeys(_plain(f"{i.repository}#{i.pr_number} ({i.path})", MAX_TEXT) for i in chosen)
+            )
             found[sid] = Suggestion(sid, kind, name, text, evidence)
     return tuple(found.values())
 

@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -235,8 +236,8 @@ async def calibrate_pr(
         replied = fixed_in_reply(comment, raw, pr.author, shas)
         addressed = None
         if not replied and not touched and in_file:
-            answer = await judge.ask(ADDRESSED_SYSTEM, addressed_prompt(comment, "\n".join(h.text for h in in_file)))
-            addressed = None if answer is None else parse_addressed(answer)
+            answer = await judge.ask(ADDRESSED_SYSTEM, addressed_prompt(comment, in_file))
+            addressed = None if answer is None else parse_addressed(answer, in_file)
         return other_verdict(comment, touched, changed, replied, addressed)
 
     sift_comments = [c for c in comments if c.source == "sift"]
@@ -244,14 +245,15 @@ async def calibrate_pr(
     sift_verdicts = [v for v in verdicts if v.comment.source == "sift"]
     sift_spans = [s for v in sift_verdicts for s in v.spans]
 
-    async def flagged_by_sift(path: str, issue: str, spans: Sequence[tuple[str, int, int]]) -> bool:
+    async def flagged_by_sift(path: str, issue: str, spans: Sequence[tuple[str, int, int]]) -> bool | None:
+        """None when the judge gave no answer: such a fix is neither a catch nor a confirmed miss."""
         if any(overlaps(a, b) for a in spans for b in sift_spans):
             return True
         same_file = [c for c in sift_comments if c.path == path]
         if not same_file:
             return False
         answer = await judge.ask(SAME_ISSUE_SYSTEM, same_issue_prompt(issue, path, same_file))
-        return answer is not None and parse_same_issue(answer, same_file) is not None
+        return None if answer is None else parse_same_issue(answer, same_file) is not None
 
     notes: list[str] = []
     misses: list[Miss] = []
@@ -260,7 +262,7 @@ async def calibrate_pr(
     misses += [
         Miss(miss_source(v.comment), v.comment.path, v.comment.line, v.comment.title)
         for v, was_caught in zip(others_acted, caught, strict=True)
-        if not was_caught
+        if was_caught is False
     ]
 
     merged_in = any(
@@ -291,7 +293,7 @@ async def calibrate_pr(
         misses += [
             Miss("author", h.path, h.new_start, issue)
             for (h, issue), was_caught in zip(fixes, caught, strict=True)
-            if not was_caught
+            if was_caught is False
         ]
     if judge.failures:
         notes.append(f"{judge.failures} judge call(s) gave no answer")
@@ -347,8 +349,13 @@ def load_cache(paths: Paths) -> dict[str, dict]:
 
 
 def save_cache(paths: Paths, cache: Mapping[str, dict]) -> None:
+    """Merge this run's answers into the cache on disk and replace the file in one step, so two runs at once
+    each keep what they paid for, short of both saving at the same instant."""
     paths.root.mkdir(parents=True, exist_ok=True)
-    paths.cache.write_text(json.dumps(cache), encoding="utf-8")
+    merged = {**load_cache(paths), **cache}
+    staged = paths.cache.with_name(f"{paths.cache.name}.{os.getpid()}.tmp")
+    staged.write_text(json.dumps(merged), encoding="utf-8")
+    os.replace(staged, paths.cache)
 
 
 def load_records(paths: Paths, repository: str | None = None) -> list[PrCalibration]:
@@ -531,6 +538,5 @@ def apply_learned(paths: Paths, ask: Callable[[str], str], say: Callable[[str], 
             },
         )
         decided.append(suggestion.id)
-    if decided:
-        paths.learned.write_text(drop_suggestions(text, decided), encoding="utf-8")
+        paths.learned.write_text(drop_suggestions(text, decided), encoding="utf-8")  # now, in case of Ctrl+C
     return 0

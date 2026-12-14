@@ -9,6 +9,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Protocol
 
+import httpx
+
 from sift import __version__
 from sift.approval import (
     Action,
@@ -30,12 +32,13 @@ from sift.approval import (
 )
 from sift.backend import Backend
 from sift.config import CONFIG_PATH, GUIDANCE_PATH, USER_CONFIG_PATH, ConfigError, SiftConfig, parse_config
-from sift.context import PrDescription, context_block, unavailable_note
+from sift.context import PrDescription, context_block, providers_for, tickets_text, unavailable_note
 from sift.domain import ChangedFile, Coverage, PrSummary, PullRequestFacts, Rejected, Triage, Verified
 from sift.estimate import estimate
 from sift.explain import summarize
 from sift.github import GitHubError
 from sift.harness import FinderResult
+from sift.jira import JiraAuth
 from sift.llm import Budget, BudgetExceeded, ModelClient, token_price_usd
 from sift.merge import merge_candidates
 from sift.plan import plan as plan_review
@@ -81,6 +84,7 @@ log = logging.getLogger("sift")
 
 CHECK_NAME = "sift"
 WRITE_ROLES = frozenset({"admin", "maintain", "write"})
+JIRA_TIMEOUT_S = 15.0
 
 Clock = Callable[[], datetime]
 
@@ -132,6 +136,7 @@ class Settings:
     secrets: frozenset[str] = frozenset()  # values redacted from every model text before it is posted
     user_config: str | None = None  # ~/.sift/config.yml text, laid over .sift.yml; only `sift review` sets it
     user_guidance: str | None = None  # ~/.sift/review.md text, added after REVIEW.md; only `sift review` sets it
+    jira: JiraAuth | None = None  # credentials for the `jira` context provider, from the environment
 
 
 @dataclass(frozen=True)
@@ -371,6 +376,12 @@ def _hide_older(
             gh.minimize(node_id, classifier)
         except GitHubError as error:
             log.warning("could not hide an earlier Sift comment: %s", error)
+
+
+async def jira_get(url: str, headers: Mapping[str, str]) -> httpx.Response:
+    """The Jira provider's one network call."""
+    async with httpx.AsyncClient(timeout=JIRA_TIMEOUT_S) as client:
+        return await client.get(url, headers=dict(headers))
 
 
 def _post_check(gh: GitHubApi, pr: PullRequestFacts, output: CheckOutput) -> None:
@@ -630,10 +641,13 @@ async def run(
     team = backend.team(cfg) if backend.orchestrator is not None else ()
     review_plan = plan_review(pr, [f.path for f in scope.finder_files], cfg, hidden=hidden, team=team)
     orchestrated = review_plan.mode == "orchestrated"
-    context_failed: tuple[str, ...] = ()
+    # An orchestrated review gives every provider's block to its finders. Any review gives the Jira tickets to
+    # its verifier and summarizer, so a single review fetches only those.
+    providers = [p for p in providers_for(cfg.context, settings.jira, jira_get) if orchestrated or p.name == "jira"]
+    gathered = await context_block(pr, providers, cfg.context.max_chars) if providers else None
+    context_failed = gathered.failed if gathered else ()
     if orchestrated:
-        gathered = await context_block(pr, cfg.context.providers, cfg.context.max_chars)
-        block, context_failed = gathered.text, gathered.failed
+        block = gathered.text if gathered else ""
         review_plan = plan_review(
             pr,
             [f.path for f in scope.finder_files],
@@ -678,7 +692,9 @@ async def run(
 
     context = ""
     if cfg.explain.findings or cfg.explain.summary:
-        context = await asyncio.to_thread(PrDescription(gh.issue).context, pr)
+        described = await asyncio.to_thread(PrDescription(gh.issue).context, pr)
+        tickets = tickets_text(gathered.items) if gathered else ""
+        context = "\n\n".join(part for part in (described, tickets) if part)
     candidates = finder_result.candidates
     if orchestrated:
         candidates = tuple(merge_candidates(candidates))
@@ -743,10 +759,14 @@ async def run(
         mechanical=len(scope.mechanical),
         unpriced=tuple(sorted({*(cost.unpriced if cost else ()), *budget.unpriced})),
         plan_note=" · ".join(
-            filter(None, (f"orchestrated review: {review_plan.reason}", unavailable_note(context_failed)))
-        )
-        if orchestrated
-        else "",
+            filter(
+                None,
+                (
+                    f"orchestrated review: {review_plan.reason}" if orchestrated else "",
+                    unavailable_note(context_failed),
+                ),
+            )
+        ),
     )
     if cfg.explain.summary and not coverage.no_pass_completed:
         summary = await summarize(

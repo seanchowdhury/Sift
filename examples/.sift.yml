@@ -110,4 +110,10 @@ orchestrate:
 context:
   # The most characters of outside context (the PR description) the orchestrated reviewers read.
   max_chars: 8000
+  # Where that context comes from: pr-description, and jira for the Jira tickets the PR's title, description or
+  # branch name names. Jira tickets also reach the verifier and summarizer of every review.
   providers: [pr-description]
+  # The https Jira site, required for jira; the token comes from JIRA_API_TOKEN (and JIRA_EMAIL on Cloud).
+  jira_url:
+  # Project keys a ticket key must start with, such as [PAY, CORE]. Empty: any key such as ABC-123.
+  jira_projects: []

@@ -20,7 +20,7 @@ from typing import Literal, Protocol
 from sift.config import ContextConfig
 from sift.domain import PullRequestFacts
 from sift.github import GitHubError
-from sift.jira import Get, JiraAuth, http_get, read_ticket, ticket_keys
+from sift.jira import Get, JiraAuth, project_of, read_ticket, ticket_keys
 
 log = logging.getLogger("sift")
 
@@ -105,7 +105,7 @@ class JiraProvider:
     url: str
     projects: tuple[str, ...]
     auth: JiraAuth | None
-    get: Get = http_get
+    get: Get
     name: str = "jira"
 
     async def fetch(self, refs: PrRefs) -> Sequence[ContextItem]:
@@ -115,17 +115,22 @@ class JiraProvider:
         if self.auth is None:
             raise RuntimeError("JIRA_API_TOKEN is not set")
         auth = self.auth
-        tickets = await asyncio.gather(*(read_ticket(self.url, key, auth, self.get) for key in keys))
-        return tuple(
-            ContextItem(self.name, t.key, t.summary, t.description, t.url, "requirements") for t in tickets if t
-        )
+        async with asyncio.TaskGroup() as group:  # one failed lookup cancels the others
+            reads = [group.create_task(read_ticket(self.url, key, auth, self.get)) for key in keys]
+        # A ticket moved out of an allowed project comes back under its new key, and stays out.
+        tickets = [t for read in reads if (t := read.result()) and self._allowed(t.key)]
+        return tuple(ContextItem(self.name, t.key, t.summary, t.description, t.url, "requirements") for t in tickets)
+
+    def _allowed(self, key: str) -> bool:
+        return not self.projects or project_of(key) in self.projects
 
 
-def providers_for(config: ContextConfig, jira: JiraAuth | None, get: Get | None = None) -> list[ContextProvider]:
-    """The configured providers, in order. The config parser makes sure `jira` comes with a URL."""
+def providers_for(config: ContextConfig, jira: JiraAuth | None, get: Get) -> list[ContextProvider]:
+    """The configured providers, in order. The config parser makes sure `jira` comes with a URL. `get` is how the
+    Jira provider reads a ticket."""
     built: dict[str, ContextProvider] = {"pr-description": PrDescriptionProvider()}
     if config.jira_url:
-        built["jira"] = JiraProvider(config.jira_url, config.jira_projects, jira, get or http_get)
+        built["jira"] = JiraProvider(config.jira_url, config.jira_projects, jira, get)
     return [built[name] for name in config.providers]
 
 

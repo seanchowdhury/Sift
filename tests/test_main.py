@@ -471,7 +471,7 @@ def test_jira_tickets_linked_from_the_pr_reach_the_verifier_but_the_agent_never_
     from test_jira import FakeJira
 
     jira = FakeJira()
-    monkeypatch.setattr("sift.context.http_get", jira)
+    monkeypatch.setattr("sift.run.jira_get", jira)
     home = user_home(
         tmp_path, "context:\n  providers: [pr-description, jira]\n  jira_url: https://acme.atlassian.net\n"
     )

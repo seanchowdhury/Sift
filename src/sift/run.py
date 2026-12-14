@@ -9,6 +9,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Protocol
 
+import httpx
+
 from sift import __version__
 from sift.approval import (
     Action,
@@ -82,6 +84,7 @@ log = logging.getLogger("sift")
 
 CHECK_NAME = "sift"
 WRITE_ROLES = frozenset({"admin", "maintain", "write"})
+JIRA_TIMEOUT_S = 15.0
 
 Clock = Callable[[], datetime]
 
@@ -375,6 +378,12 @@ def _hide_older(
             log.warning("could not hide an earlier Sift comment: %s", error)
 
 
+async def jira_get(url: str, headers: Mapping[str, str]) -> httpx.Response:
+    """The Jira provider's one network call."""
+    async with httpx.AsyncClient(timeout=JIRA_TIMEOUT_S) as client:
+        return await client.get(url, headers=dict(headers))
+
+
 def _post_check(gh: GitHubApi, pr: PullRequestFacts, output: CheckOutput) -> None:
     try:
         gh.create_check_run(
@@ -634,7 +643,7 @@ async def run(
     orchestrated = review_plan.mode == "orchestrated"
     # An orchestrated review gives every provider's block to its finders. Any review gives the Jira tickets to
     # its verifier and summarizer, so a single review fetches only those.
-    providers = [p for p in providers_for(cfg.context, settings.jira) if orchestrated or p.name == "jira"]
+    providers = [p for p in providers_for(cfg.context, settings.jira, jira_get) if orchestrated or p.name == "jira"]
     gathered = await context_block(pr, providers, cfg.context.max_chars) if providers else None
     context_failed = gathered.failed if gathered else ()
     if orchestrated:

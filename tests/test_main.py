@@ -266,11 +266,11 @@ class FakeClaude:
         return Completed(0, json.dumps(body), "")
 
 
-def review_with_claude(monkeypatch, tmp_path, *flags):
+def review_with_claude(monkeypatch, tmp_path, *flags, home=None, texts=None):
     """`sift review PR --agent claude-code`, through the real `run`, with GitHub, git and `claude` faked."""
     patch = "@@ -1,60 +1,60 @@\n" + "\n".join(f"+do_thing_{n}()" for n in range(1, 61))
     pr = make_pr()
-    gh = FakeGitHub(pr, [make_file("app/db.py", patch)], texts={"app/db.py": source_file()})
+    gh = FakeGitHub(pr, [make_file("app/db.py", patch)], texts={"app/db.py": source_file(), **(texts or {})})
     gh.diffs[(pr.base_sha, pr.head_sha)] = f"diff --git a/app/db.py b/app/db.py\n{patch}\n"
     checkout_root = tmp_path / "checkout"
     checkout_root.mkdir()
@@ -285,6 +285,8 @@ def review_with_claude(monkeypatch, tmp_path, *flags):
     monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: gh)
     monkeypatch.setattr("sift.backend.checkout", fake_checkout)
     env = {"GITHUB_TOKEN": "tok", "XDG_CACHE_HOME": str(tmp_path / "cache"), "PATH": "/bin", "GH_TOKEN": "g"}
+    if home is not None:
+        env["HOME"] = str(home)
     code = main(["review", PR, "--agent", "claude-code", *flags], env=env, agent_runner=claude)
     return code, gh, claude, checkouts, checkout_root
 
@@ -351,3 +353,49 @@ def test_a_thumbs_up_that_no_longer_counts_reviews_nothing(tmp_path, monkeypatch
     )
     assert main([], env=env) == 0
     assert "no longer counts" in capsys.readouterr().out and not (tmp_path / "r").exists()
+
+
+def user_home(tmp_path, text):
+    home = tmp_path / "home"
+    (home / ".sift").mkdir(parents=True)
+    (home / ".sift" / "config.yml").write_text(text)
+    return home
+
+
+def models_run(claude):
+    return {c["argv"][c["argv"].index("--model") + 1] for c in claude.calls if "--json-schema" in c["argv"]}
+
+
+def test_review_runs_the_finder_the_user_config_names_over_the_repositorys(monkeypatch, tmp_path, capsys):
+    home = user_home(tmp_path, "roles:\n  finder: anthropic/claude-opus-5-5\n")
+    repo = {".sift.yml": "roles:\n  finder: anthropic/claude-sonnet-5-5\n"}
+    code, _, claude, _, _ = review_with_claude(monkeypatch, tmp_path, home=home, texts=repo)
+    assert code == 0 and models_run(claude) == {"claude-opus-5-5"}
+    assert "reading ~/.sift/config.yml" in capsys.readouterr().out
+
+
+def test_review_without_a_user_config_runs_the_repositorys_finder(monkeypatch, tmp_path):
+    repo = {".sift.yml": "roles:\n  finder: anthropic/claude-haiku-5-5\n"}
+    code, _, claude, _, _ = review_with_claude(monkeypatch, tmp_path, home=tmp_path / "empty", texts=repo)
+    assert code == 0 and models_run(claude) == {"claude-haiku-5-5"}
+
+
+def test_an_invalid_user_config_stops_review_before_anything_runs(monkeypatch, tmp_path, capsys):
+    stub_run(monkeypatch, AssertionError("must not run"))
+    home = user_home(tmp_path, "roles:\n  finder: no-slash\n")
+    assert main(["review", PR], env={"GITHUB_TOKEN": "t", "HOME": str(home)}) == 2
+    assert "~/.sift/config.yml is invalid" in capsys.readouterr().err
+
+
+def test_the_action_never_reads_the_user_config(tmp_path, monkeypatch):
+    seen = []
+
+    async def fake_run(gh, trigger, settings, backend):
+        seen.append(settings.user_config)
+        return RunResult(make_record(pr_number=7), skipped="draft PR")
+
+    monkeypatch.setattr("sift.__main__.run", fake_run)
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: None)
+    home = user_home(tmp_path, "roles:\n  finder: no-slash\n")
+    env = actions_env(tmp_path, HOME=str(home), SIFT_RECORD_PATH=str(tmp_path / "r.json"))
+    assert main([], env=env) == 0 and seen == [None]

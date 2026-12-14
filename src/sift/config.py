@@ -2,7 +2,8 @@
 
 The file is read from the PR's base branch, never from the head, so a PR cannot
 loosen the rules that judge it. Unknown keys are errors, so a typo in a safety
-setting is loud.
+setting is loud. `sift review` on a person's own machine also reads
+`~/.sift/config.yml`, whose keys override the repository's.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from sift.approval import parse_reuse_rule
 from sift.domain import DEFAULT_OFF, Category, Severity
 
 CONFIG_PATH = ".sift.yml"
+USER_CONFIG_PATH = "~/.sift/config.yml"
 GUIDANCE_PATH = "REVIEW.md"
 
 DEFAULT_FINDER = "openai/gpt-6.3-astra"
@@ -410,18 +412,35 @@ def _parse_context(raw: Mapping[str, Any]) -> ContextConfig:
     )
 
 
-def parse_config(text: str | None, guidance: str | None = None) -> SiftConfig:
-    """Parse `.sift.yml` text. Missing or empty text gives the defaults.
-
-    `guidance` is REVIEW.md. Its HTML comments are notes for people and never reach a model.
-    """
+def _mapping(text: str | None, where: str) -> dict[str, Any]:
     try:
         raw = yaml.safe_load(text) if text else None
     except yaml.YAMLError as error:
-        raise ConfigError(f"{CONFIG_PATH} is not valid YAML: {error}") from None
+        raise ConfigError(f"{where} is not valid YAML: {error}") from None
     raw = {} if raw is None else raw
     if not isinstance(raw, dict):
-        raise ConfigError(f"{CONFIG_PATH} must be a mapping")
+        raise ConfigError(f"{where} must be a mapping")
+    return raw
+
+
+def _overlay(base: Mapping[str, Any], top: Mapping[str, Any]) -> dict[str, Any]:
+    """`top` wins key by key. Mappings merge; a list or a scalar replaces the base value whole."""
+    merged = dict(base)
+    for key, value in top.items():
+        below = merged.get(key)
+        merged[key] = _overlay(below, value) if isinstance(below, dict) and isinstance(value, dict) else value
+    return merged
+
+
+def parse_config(text: str | None, guidance: str | None = None, user: str | None = None) -> SiftConfig:
+    """Parse `.sift.yml` text. Missing or empty text gives the defaults.
+
+    `guidance` is REVIEW.md. Its HTML comments are notes for people and never reach a model.
+    `user` is `~/.sift/config.yml`, laid over `.sift.yml` key by key; only `sift review` passes it.
+    """
+    raw = _mapping(text, CONFIG_PATH)
+    if user is not None:
+        raw = _overlay(raw, _mapping(user, USER_CONFIG_PATH))
     unknown = set(raw) - {
         "version",
         "roles",

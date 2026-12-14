@@ -14,6 +14,10 @@ Route each approved edit by who it helps:
 
 Skip reflect only for a one-line answer or when the user says to skip it.
 
+## Work in your own worktree
+
+Several Claude sessions work in `~/Projects/pr-reviewer` at once. A branch switch in another session carries your uncommitted edits onto its branch, and they can be lost. Before you edit anything, make a worktree inside the checkout with `git worktree add .claude/worktrees/<topic> <branch>` and work there.
+
 ## Before you push
 
 Read `REVIEW.md` and check your new code against each rule. Sift's own review applies those rules to every PR here, and agents keep breaking the same few, such as blocking GitHub calls inside async code, broad excepts that only log, and model or GitHub JSON used without an `isinstance` check.
@@ -34,6 +38,10 @@ The Sift workflow runs `uses: ./`, so a PR runs its own copy of Sift. A PR opene
 6. Close the PR (never merge it) and remove its worktree.
 
 Each push costs a few cents of model credit and about 2 minutes.
+
+## Running Sift on a Claude Code login from inside Claude Code
+
+`--agent claude-code` refuses to run while `ANTHROPIC_BASE_URL` is set, and a Claude Code session sets it. Prefix the command with `env -u ANTHROPIC_BASE_URL` so the agent runs on the user's login.
 
 ## Running the tests
 

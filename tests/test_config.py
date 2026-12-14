@@ -26,7 +26,7 @@ review:
   level: deep
   max_inline_findings: 3
   min_severity: major
-  lenses: [logic, security]
+  focus: [logic, security]
   enable: [tests]
 scope:
   ignore: ["docs/**"]
@@ -48,7 +48,7 @@ check:
         guidance="  Be nice.  ",
     )
     assert cfg.roles.finder == "openai/some-model"
-    assert cfg.review.level == "deep" and cfg.review.lenses == ("logic", "security")
+    assert cfg.review.level == "deep" and cfg.review.focus == ("logic", "security")
     assert cfg.review.enable == {Category.TESTS}
     assert Category.TESTS not in cfg.review.disabled and Category.STYLE in cfg.review.disabled
     assert cfg.scope.skip_drafts is False and "docs/**" in cfg.scope.all_ignores
@@ -68,7 +68,9 @@ check:
         "version: 2",
         "- a list",
         "review:\n  level: extreme",
-        "review:\n  lenses: [magic]",
+        "review:\n  focus: [magic]",
+        "review:\n  lenses: [logic]",
+        "review:\n  type: swarm",
         "review:\n  enable: [vibes]",
         "review:\n  max_inline_findings: -1",
         "review:\n  max_inline_findings: true",

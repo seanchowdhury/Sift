@@ -407,3 +407,60 @@ def test_the_action_never_reads_the_user_config(tmp_path, monkeypatch):
     home = user_home(tmp_path, "roles:\n  finder: no-slash\n")
     env = actions_env(tmp_path, HOME=str(home), SIFT_RECORD_PATH=str(tmp_path / "r.json"))
     assert main([], env=env) == 0 and seen == [None]
+
+
+def explores(claude):
+    return [c for c in claude.calls if "--json-schema" in c["argv"]]
+
+
+def test_a_multi_agent_user_config_runs_one_claude_specialist_per_focus_on_the_login(monkeypatch, tmp_path, capsys):
+    home = user_home(
+        tmp_path,
+        "roles:\n  finder: anthropic/claude-opus-5-5\nreview:\n  type: multi-agent\n  focus: [security, tests]\n",
+    )
+    code, _, claude, _, _ = review_with_claude(monkeypatch, tmp_path, home=home)
+    out = capsys.readouterr().out
+    runs = explores(claude)
+    assert code == 0 and len(runs) == 2 and models_run(claude) == {"claude-opus-5-5"}
+    assert [("Focus only on security" in c["stdin"], "Focus only on tests" in c["stdin"]) for c in runs] == [
+        (True, False),
+        (False, True),
+    ]
+    assert not any("--max-budget-usd" in c["argv"] for c in claude.calls)
+    assert "orchestrated review: `review.type` is multi-agent: 2 task(s)" in out
+    assert "notional on claude-code" in out
+
+
+def test_personal_rules_join_the_repositorys_and_get_their_own_specialist(monkeypatch, tmp_path, capsys):
+    home = user_home(tmp_path, "review:\n  type: multi-agent\n  focus: [logic]\n")
+    (home / ".sift" / "review.md").write_text("## No print calls\n\nUse the logger.\n")
+    repo = {"REVIEW.md": "## Repo rule\n\nBe kind.\n"}
+    code, _, claude, _, _ = review_with_claude(monkeypatch, tmp_path, home=home, texts=repo)
+    assert code == 0 and "reading ~/.sift/review.md" in capsys.readouterr().out
+    rules = [c["stdin"] for c in explores(claude) if "team's rules in REVIEW.md" in c["stdin"]]
+    assert len(explores(claude)) == 2 and len(rules) == 1
+    assert "Be kind." in rules[0] and "No print calls" in rules[0]
+
+
+def test_personal_rules_reach_a_standard_review_too(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    (home / ".sift").mkdir(parents=True)
+    (home / ".sift" / "review.md").write_text("## No print calls\n\nUse the logger.\n")
+    code, _, claude, _, _ = review_with_claude(monkeypatch, tmp_path, home=home)
+    assert code == 0 and len(explores(claude)) == 3
+    assert any("No print calls" in c["stdin"] for c in explores(claude))
+
+
+def test_the_action_never_reads_personal_rules(tmp_path, monkeypatch):
+    seen = []
+
+    async def fake_run(gh, trigger, settings, backend):
+        seen.append(settings.user_guidance)
+        return RunResult(make_record(pr_number=7), skipped="draft PR")
+
+    monkeypatch.setattr("sift.__main__.run", fake_run)
+    monkeypatch.setattr("sift.__main__.GitHub", lambda token, repository: None)
+    home = user_home(tmp_path, "")
+    (home / ".sift" / "review.md").write_text("## Rule\n")
+    env = actions_env(tmp_path, HOME=str(home), SIFT_RECORD_PATH=str(tmp_path / "r.json"))
+    assert main([], env=env) == 0 and seen == [None]

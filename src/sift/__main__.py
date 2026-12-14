@@ -20,7 +20,7 @@ from sift import __version__
 from sift.agents import AGENTS, AgentRunner, subprocess_agent
 from sift.approval import Mode
 from sift.backend import Backend, BackendError, api_backend, backend_for
-from sift.config import USER_CONFIG_PATH, ConfigError, parse_config
+from sift.config import USER_CONFIG_PATH, USER_GUIDANCE_PATH, ConfigError, parse_config
 from sift.github import GitHub
 from sift.render import secret_values
 from sift.report import build_report
@@ -212,7 +212,14 @@ def bot_login(env: Mapping[str, str]) -> str:
     return env.get("SIFT_BOT_LOGIN") or DEFAULT_BOT_LOGIN
 
 
-def settings_from(env: Mapping[str, str], token: str, *, dry_run: bool, user_config: str | None = None) -> Settings:
+def settings_from(
+    env: Mapping[str, str],
+    token: str,
+    *,
+    dry_run: bool,
+    user_config: str | None = None,
+    user_guidance: str | None = None,
+) -> Settings:
     return Settings(
         mode=Mode.parse(env.get("SIFT_APPROVALS")),
         bot_login=bot_login(env),
@@ -220,22 +227,28 @@ def settings_from(env: Mapping[str, str], token: str, *, dry_run: bool, user_con
         dry_run=dry_run,
         secrets=secret_values(env, [token]),
         user_config=user_config,
+        user_guidance=user_guidance,
     )
 
 
-def read_user_config(env: Mapping[str, str]) -> str | None:
-    """The text of ~/.sift/config.yml, or None when there is no such file. Raises ConfigError when it is invalid."""
+def read_user_file(env: Mapping[str, str], name: str) -> str | None:
+    """The text of ~/.sift/<name>, or None when there is no such file. Raises ConfigError when it cannot be read."""
     home = env.get("HOME")
     if not home:
         return None
-    path = Path(home) / ".sift" / "config.yml"
     try:
-        text = path.read_text(encoding="utf-8")
+        return (Path(home) / ".sift" / name).read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as error:
         raise ConfigError(f"cannot read it: {error}") from None
-    parse_config(None, user=text)
+
+
+def read_user_config(env: Mapping[str, str]) -> str | None:
+    """The text of ~/.sift/config.yml, or None when there is no such file. Raises ConfigError when it is invalid."""
+    text = read_user_file(env, "config.yml")
+    if text is not None:
+        parse_config(None, user=text)
     return text
 
 
@@ -297,13 +310,20 @@ def review_command(args: argparse.Namespace, env: Mapping[str, str], token: str,
     except ConfigError as error:
         print(f"sift: {USER_CONFIG_PATH} is invalid: {error}", file=sys.stderr)
         return 2
+    try:
+        user_guidance = read_user_file(env, "review.md")
+    except ConfigError as error:
+        print(f"sift: {USER_GUIDANCE_PATH} is invalid: {error}", file=sys.stderr)
+        return 2
     if user_config is not None:
         print(f"sift: reading {USER_CONFIG_PATH}; its keys override the repository's settings")
+    if user_guidance is not None:
+        print(f"sift: reading {USER_GUIDANCE_PATH}; its rules join the repository's REVIEW.md")
     result = execute(
         GitHub(token, repository),
         repository,
         Trigger(pr_number=number, manual=True, budget_usd=args.budget),
-        settings_from(env, token, dry_run=not args.post, user_config=user_config),
+        settings_from(env, token, dry_run=not args.post, user_config=user_config, user_guidance=user_guidance),
         backend,
         local_record_path(env, repository, number),
         env,

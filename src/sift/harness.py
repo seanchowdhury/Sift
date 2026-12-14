@@ -156,17 +156,20 @@ CONCERNS = {
 }
 
 
-def lens_groups(level: str, lenses: tuple[str, ...]) -> list[tuple[str, ...]]:
-    """One pass at `quick`, two paired passes at `standard`, one pass per lens at `deep`."""
+PAIRED = (("logic", "api_contract"), ("security", "concurrency"))  # the passes of a `standard` review
+
+
+def lens_groups(level: str, focus: tuple[str, ...]) -> list[tuple[str, ...]]:
+    """One pass at `quick`, one per concern at `deep`. At `standard`, two paired passes, and its own pass for each
+    concern outside the pairs, such as `tests`."""
     if level == "quick":
-        groups = [lenses]
+        groups = [focus]
     elif level == "deep":
-        groups = [(lens,) for lens in lenses]
+        groups = [(concern,) for concern in focus]
     else:
-        groups = [
-            tuple(lens for lens in lenses if lens in ("logic", "api_contract")),
-            tuple(lens for lens in lenses if lens in ("security", "concurrency")),
-        ]
+        paired = {concern for pair in PAIRED for concern in pair}
+        groups = [tuple(c for c in focus if c in pair) for pair in PAIRED]
+        groups += [(c,) for c in focus if c not in paired]
     return [g for g in groups if g]
 
 
@@ -182,7 +185,7 @@ def plan_tasks(config: SiftConfig, hidden: tuple[str, ...] = (), timeout_s: floa
     `hidden` are changed files the finder must not read: ignored, generated and mechanical ones."""
     guidance = guidance_text(config)
     groups = [
-        tuple(CONCERNS[lens] for lens in group) for group in lens_groups(config.review.level, config.review.lenses)
+        tuple(CONCERNS[lens] for lens in group) for group in lens_groups(config.review.level, config.review.concerns)
     ]
     if config.guidance:
         groups.append((CONCERNS["rules"],))

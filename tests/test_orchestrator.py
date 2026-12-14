@@ -15,7 +15,7 @@ from sift.budget import FinderPool
 from sift.config import parse_config
 from sift.domain import Span
 from sift.harness import Charge, HarnessResult, ReviewTask
-from sift.orchestrator import MeteredHarness, orchestrator
+from sift.orchestrator import MeteredHarness, api_harnesses, orchestrator
 from sift.plan import plan
 
 DIFF = "diff --git a/app/db.py b/app/db.py\n+x\n"
@@ -100,8 +100,9 @@ class Fakes:
 
 async def find(fakes: Fakes, tmp_path, *, limit=3.0, config=None):
     cfg = config or parse_config(None)
-    the_plan = plan(PR, ["app/db.py"], cfg, "CTX BLOCK")
-    run = orchestrator(ENV, runner=fakes.agent_runner, pr_runner=fakes.pr_runner, check_out=checkout_in(tmp_path))
+    the_plan = plan(PR, ["app/db.py"], cfg, "CTX BLOCK", team=cfg.orchestrate.agents)
+    build = api_harnesses(ENV, runner=fakes.agent_runner, pr_runner=fakes.pr_runner)
+    run = orchestrator(build, check_out=checkout_in(tmp_path))
     return await run(PR, cfg, the_plan, Source(), "gh", limit)
 
 

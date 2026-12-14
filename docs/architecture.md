@@ -195,9 +195,9 @@ The Action signs in as a GitHub App when `app-id` and `app-private-key` are set,
 
 ## Orchestrated review
 
-Opt-in, per PR: only the label in `orchestrate.label` (default `sift:multi-agent`) turns it on. Every other PR gets the single review, with the same tasks, prompts, record and body as before.
+Opt-in: the label in `orchestrate.label` (default `sift:multi-agent`) turns it on for one PR, and `review.type: multi-agent` for every PR. Every other PR gets the single review, with the same tasks, prompts, record and body as before.
 
-`plan(pr, finder_files, cfg, context)` returns a `Plan(mode, assignments, reason)`. Single mode holds exactly the tasks `plan_tasks` builds. Orchestrated mode gives each `orchestrate.agents` entry its concerns (`logic`, `security`, `concurrency`, `api_contract`, `tests`; a `pr-agent` entry with none keeps the lens tasks) and cuts the files into areas of at most `max_files_per_task`: one per top-level directory, small directories packed together, a large one numbered in parts. A task hides every changed file outside its area. The plan's mode and reason go in the run record (`orchestration`, omitted for a single review) and the review footer.
+`plan(pr, finder_files, cfg, context, team=...)` returns a `Plan(mode, assignments, reason)`. The team is the backend's: `orchestrate.agents` on the API backend, and on a coding agent's login (`--agent claude-code`) one agent per concern in `review.focus`, plus one with the `rules` concern when there is guidance, all on that login and its `roles.finder` model. A backend with no team cannot orchestrate. Single mode holds exactly the tasks `plan_tasks` builds. Orchestrated mode gives each team entry its concerns, narrowed to `review.focus` when that is set (an entry left with none is dropped) (`logic`, `security`, `concurrency`, `api_contract`, `tests`; a `pr-agent` entry with none keeps the lens tasks) and cuts the files into areas of at most `max_files_per_task`: one per top-level directory, small directories packed together, a large one numbered in parts. A task hides every changed file outside its area. The plan's mode and reason go in the run record (`orchestration`, omitted for a single review) and the review footer.
 
 ```
 plan -> orchestrator -> [MeteredHarness(PR-Agent | Claude Code | Codex)] x tasks, in parallel

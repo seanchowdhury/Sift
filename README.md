@@ -94,6 +94,20 @@ roles:
 
 Your file overrides the repository's `.sift.yml` key by key. Sections merge, so setting `roles.finder` keeps the repository's `roles.verifier`. A list replaces the repository's list whole: your `scope.ignore` is the ignore list, not an addition to it. Sift says when it reads the file, and stops before the review if the file is invalid. The GitHub Action never reads it.
 
+To choose the kind of review and what it looks for, set the `review` section:
+
+```yaml
+review:
+  type: multi-agent          # or standard, the default
+  focus: [logic, security, tests]
+```
+
+`focus` lists what to review, from `logic`, `security`, `concurrency`, `api_contract` and `tests`. `multi-agent` runs the [orchestrated review](#orchestrated-review-siftmulti-agent) on every PR, label or not. With `--agent claude-code`, it runs on your login: one Claude Code reviewer per concern in `focus`, in parallel, plus one for the `REVIEW.md` rules when there are any. Without `--agent`, it runs `orchestrate.agents` on API keys, as the GitHub Action does.
+
+### Your own rules
+
+`sift review` also reads `~/.sift/review.md` when it exists. Write it like `REVIEW.md`: plain-English rules, one `##` heading per rule. Sift adds your rules after the repository's `REVIEW.md`, so the rules pass checks both and a finding cites whichever rule it breaks. Your file never replaces the repository's rules. The GitHub Action never reads it.
+
 ## Usage tracking
 
 Every run writes a small JSON record: the outcome, the finding counts, the approval decision, the check result, and the calls, tokens and cost for each role. The action uploads it as the artifact `sift-run-<PR>-<run id>-<attempt>` and keeps it for 90 days. Set `record-retention-days` to change that. The run's summary page shows the same numbers as a table.
@@ -111,10 +125,11 @@ Every key is optional. Unknown keys are errors.
 | `roles.finder` | `openai/gpt-6.3-astra` | Model that finds candidates. |
 | `roles.verifier` | `anthropic/claude-sonnet-5-5` | Model that checks each candidate. |
 | `roles.summarizer` | `anthropic/claude-haiku-5-5` | Model that writes the PR summary and classifies a new push for approval reuse. |
-| `review.level` | `standard` | `quick` is one finder pass, `standard` two, `deep` one per lens. |
+| `review.type` | `standard` | `multi-agent` runs the orchestrated review on every PR, not only one with `orchestrate.label`. |
+| `review.level` | `standard` | `quick` is one finder pass, `standard` two (plus one for `tests` when it is in `focus`), `deep` one per concern. |
 | `review.max_inline_findings` | `5` | Cap on inline comments. Major and blocker findings always post inline and use up slots first. Minor and nit findings get what is left. |
 | `review.min_severity` | `minor` | Lower findings never go inline. |
-| `review.lenses` | all four | `logic`, `security`, `concurrency`, `api_contract`. |
+| `review.focus` | `[]` | What to review: `logic`, `security`, `concurrency`, `api_contract`, `tests`. Empty means the first four, and each `orchestrate.agents` entry keeps its own `concerns`. When set, it also narrows each agent's `concerns`, and an agent left with none sits the review out. Replaces `review.lenses`. |
 | `review.enable` | `[]` | Turn on `style`, `naming`, `docs`, `tests` or `speculative`. |
 | `scope.ignore` | `[]` | Extra ignore patterns, gitignore style. |
 | `scope.skip_drafts` | `true` | Skip draft PRs. |
@@ -133,7 +148,7 @@ Every key is optional. Unknown keys are errors.
 | `explain.findings` | `true` | Lead each finding with a plain-English version and fold the technical detail. The verifier writes it in the call it already makes. |
 | `explain.summary` | `true` | Open the review with what the PR does and why. One summarizer call per review. |
 | `check.fail_on` | `blocker` | The check fails at this severity or above. `never` disables failing. |
-| `orchestrate.label` | `sift:multi-agent` | The PR label that turns on the multi-agent review. Nothing else does. |
+| `orchestrate.label` | `sift:multi-agent` | The PR label that turns on the multi-agent review. `review.type: multi-agent` turns it on for every PR. |
 | `orchestrate.max_usd_per_review` | `3.0` | Spend cap for one orchestrated review. The verifier's share is reserved first. |
 | `orchestrate.max_files_per_task` | `25` | Files one task reads. A PR is split into areas, by top-level directory, to fit. |
 | `orchestrate.agents` | `pr-agent`, `claude-code` | Who reviews: `harness` (`pr-agent`, `claude-code`, `codex`), `model` and `concerns` (`logic`, `security`, `concurrency`, `api_contract`, `tests`). Codex needs `openai/<model-id>`. Sift runs its commands in a sandbox that reads only the checkout and system tools, with no network and an empty environment, so a prompt-injected PR cannot make it read a key (a CI probe, `codex-sandbox.yml`, tests this on Linux). Sift also redacts known secrets from everything it posts. |
@@ -189,10 +204,10 @@ If submitting an approval fails, for example the token lacks permission, Sift sa
 
 ## Orchestrated review (`sift:multi-agent`)
 
-For a PR that needs more eyes, add the `sift:multi-agent` label. Sift then runs several reviewers in parallel on assigned concerns and areas, merges what they report, and sends it through the same verify, triage and cap steps as any review. PR-Agent and Claude Code run by default, and Codex when you list it. A PR without the label is reviewed exactly as before.
+For a PR that needs more eyes, add the `sift:multi-agent` label, or set `review.type: multi-agent` to run it on every PR. Sift then runs several reviewers in parallel on assigned concerns and areas, merges what they report, and sends it through the same verify, triage and cap steps as any review. PR-Agent and Claude Code run by default, and Codex when you list it. A PR without the label is reviewed exactly as before, unless `review.type` says otherwise.
 
 - The whole review is capped at `orchestrate.max_usd_per_review` ($3). The verifier's share is reserved first. A reviewer task that cannot get at least $0.10 is skipped, and the review says it is incomplete.
-- Orchestrated runs bill API keys, never a login. In the workflow, set `agents: claude-code codex` (whichever you use) so the action installs those CLIs, and pass the keys: `anthropic-api-key` for Claude Code and `openai-api-key` for Codex. Each CLI sees only its own key. A missing CLI fails its task and the review says it is incomplete.
+- In the GitHub Action and in `sift review` without `--agent`, orchestrated runs bill API keys. `sift review --agent claude-code` runs them on your login instead, as one Claude Code reviewer per concern in `review.focus`, and the cap does not apply. In the workflow, set `agents: claude-code codex` (whichever you use) so the action installs those CLIs, and pass the keys: `anthropic-api-key` for Claude Code and `openai-api-key` for Codex. Each CLI sees only its own key. A missing CLI fails its task and the review says it is incomplete.
 - The PR description is given to the reviewers as untrusted context, never to the approval check.
 - Add `labeled` to the workflow's `pull_request` types to start a review when the label is added. The [example workflow](examples/workflow.yml) does, for this label only.
 - Codex's sandbox is tested against the real CLI without a model (`codex sandbox`). Its review output has not been run against a live model. Git commands fail inside the sandbox because `.git/config` is denied; Codex reads files with `rg`, `grep` and `cat`.

@@ -1,8 +1,8 @@
 """Who reviews what: the pure decision between today's single review and an orchestrated one.
 
-A PR gets the orchestrated finder only when it carries the configured label. The plan then gives each agent its
-concerns, split into tasks by area (top-level directory) so no task reads more than `max_files_per_task` files.
-Every other PR keeps exactly the tasks `plan_tasks` builds today.
+A PR gets the orchestrated finder when it carries the configured label or `review.type` is `multi-agent`. The plan
+then gives each agent the concerns it shares with `review.focus`, split into tasks by area (top-level directory) so
+no task reads more than `max_files_per_task` files. Every other PR keeps exactly the tasks `plan_tasks` builds.
 """
 
 from __future__ import annotations
@@ -94,6 +94,15 @@ def _tasks_for(
     return [replace(t, area=area, context=context) for t in tasks]
 
 
+def focused(agent: AgentConfig, focus: tuple[str, ...] | None) -> AgentConfig | None:
+    """The agent with only the concerns in `focus`, or None when it has none of them. An agent with no concerns
+    runs the lens tasks, which `plan_tasks` already focuses, and no focus leaves every agent as configured."""
+    if not agent.concerns or focus is None:
+        return agent
+    concerns = tuple(c for c in agent.concerns if c in focus or c == "rules")
+    return replace(agent, concerns=concerns) if concerns else None
+
+
 def plan(
     pr: PullRequestFacts,
     reviewable_files: Sequence[str],
@@ -101,17 +110,24 @@ def plan(
     context: str = "",
     hidden: tuple[str, ...] = (),
     *,
-    can_orchestrate: bool = True,
+    team: Sequence[AgentConfig] = (),
 ) -> Plan:
     """`reviewable_files` are the changed files the finder reads, `hidden` the changed files it must not read, and
-    `context` the outside context block already fenced and capped. `can_orchestrate` is False for a backend with no
-    orchestrated finder."""
+    `context` the outside context block already fenced and capped. `team` is who the backend's orchestrated finder
+    runs, empty for a backend that cannot orchestrate."""
     label = cfg.orchestrate.label
     single = Plan("single", (Assignment(AgentConfig("pr-agent"), tuple(plan_tasks(cfg, hidden))),), "")
-    if label.casefold() not in {name.casefold() for name in pr.labels}:
+    if cfg.review.type == "multi-agent":
+        why = "`review.type` is multi-agent"
+    elif label.casefold() in {name.casefold() for name in pr.labels}:
+        why = f"`{label}` label"
+    else:
         return replace(single, reason=f"the PR has no `{label}` label")
-    if not can_orchestrate:
-        return replace(single, reason=f"the PR has the `{label}` label, but this backend cannot orchestrate")
+    agents = tuple(a for agent in team if (a := focused(agent, cfg.review.focus)))
+    if not team:
+        return replace(single, reason=f"{why}, but this backend cannot orchestrate")
+    if not agents:
+        return replace(single, reason=f"{why}, but no agent reviews any concern in `review.focus`")
     if not reviewable_files:
         return replace(single, reason="no files for the finder to review")
     areas = split_areas(reviewable_files, cfg.orchestrate.max_files_per_task)
@@ -125,11 +141,8 @@ def plan(
                 for task in _tasks_for(agent, cfg, area, frozenset(files), reviewable, hidden, context)
             ),
         )
-        for agent in cfg.orchestrate.agents
+        for agent in agents
     )
     result = Plan("orchestrated", assignments, "")
-    names = ", ".join(a.agent.harness for a in assignments)
-    return replace(
-        result,
-        reason=f"`{label}` label: {result.task_count} task(s) over {len(areas)} area(s) by {names}",
-    )
+    names = ", ".join(dict.fromkeys(a.agent.harness for a in assignments))
+    return replace(result, reason=f"{why}: {result.task_count} task(s) over {len(areas)} area(s) by {names}")

@@ -119,8 +119,13 @@ def test_levels_group_lenses_into_tasks(level, expected):
 
 
 def test_lens_subset_drops_empty_groups():
-    cfg = parse_config("review:\n  lenses: [security]")
+    cfg = parse_config("review:\n  focus: [security]")
     assert [t.name for t in plan_tasks(cfg)] == ["security"]
+
+
+def test_a_standard_review_gives_tests_its_own_pass():
+    cfg = parse_config("review:\n  focus: [logic, tests, security]")
+    assert [t.name for t in plan_tasks(cfg)] == ["logic", "security", "tests"]
 
 
 def test_a_rules_task_follows_the_lens_tasks_when_review_md_exists_and_carries_the_guidance():

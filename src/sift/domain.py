@@ -208,6 +208,7 @@ class PullRequestFacts:
     url: str
     title: str = ""
     body: str = ""
+    head_ref: str = ""  # the PR's branch name
 
     @property
     def is_fork(self) -> bool:

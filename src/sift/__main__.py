@@ -14,14 +14,18 @@ import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sift import __version__
 from sift.agents import AGENTS, AgentRunner, subprocess_agent
 from sift.approval import Mode
 from sift.backend import Backend, BackendError, api_backend, backend_for
+from sift.calibrate import DEFAULT_CALIBRATE_USD, Paths, apply_learned, calibrate, load_records
+from sift.calibration import render_pr, render_trend
 from sift.config import USER_CONFIG_PATH, USER_GUIDANCE_PATH, ConfigError, parse_config
-from sift.github import GitHub
+from sift.github import GitHub, GitHubError
+from sift.llm import Budget
 from sift.render import secret_values
 from sift.report import build_report
 from sift.run import RunResult, Settings, Trigger, approved_overrides, claim_override, run, trigger_kind, utc_now
@@ -143,7 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Low-noise pull request review. With no command, review the PR of the GitHub Actions event.",
     )
     parser.add_argument("--version", action="version", version=f"sift {__version__}")
-    commands = parser.add_subparsers(dest="command", metavar="{review,report}")
+    commands = parser.add_subparsers(dest="command", metavar="{review,report,calibrate}")
     review = commands.add_parser(
         "review",
         help="review one PR from this machine and print the review",
@@ -167,7 +171,45 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--repo", required=True, type=repository_name, help="owner/name of the repository")
     report.add_argument("--days", type=positive_int, default=7, help="how many days back to look (default 7)")
     report.add_argument("--output", type=Path, help="write the report to this file instead of printing it")
+    calibrate = commands.add_parser(
+        "calibrate",
+        help="learn from what authors changed after Sift reviewed their merged PRs",
+        description=(
+            "Compare Sift's findings on merged PRs with what the authors changed after review, store the result "
+            "under ~/.sift/calibration and suggest rule changes in ~/.sift/learned.md. --report shows the trend; "
+            "--apply walks through the suggestions and adds the ones you accept to ~/.sift/review.md."
+        ),
+    )
+    calibrate.add_argument("--repo", type=repository_name, help="owner/name of the repository")
+    calibrate.add_argument("--pr", type=positive_int, action="append", help="a merged PR number; repeat for more")
+    calibrate.add_argument(
+        "--since", type=since_date, help="every PR merged since then: 30d, or a date like 2026-11-01"
+    )
+    calibrate.add_argument("--agent", choices=sorted(AGENTS), help="run the judge on this coding agent's login")
+    calibrate.add_argument(
+        "--max-usd",
+        type=budget_usd,
+        default=DEFAULT_CALIBRATE_USD,
+        help="stop spending at this many dollars (default 2)",
+    )
+    action = calibrate.add_mutually_exclusive_group()
+    action.add_argument("--report", action="store_true", help="show how Sift has done over time; calls no model")
+    action.add_argument("--apply", action="store_true", help="walk through ~/.sift/learned.md and accept or reject")
+    calibrate.add_argument("--output", type=Path, help="with --report, write the report to this file")
     return parser
+
+
+def since_date(value: str) -> datetime:
+    """`30d` (days before now) or an ISO date, as a UTC datetime."""
+    if value.endswith("d") and value[:-1].isdigit():
+        return utc_now() - timedelta(days=int(value[:-1]))
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a number of days like 30d or a date like 2026-11-01"
+        ) from None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def budget_usd(value: str) -> float:
@@ -205,6 +247,77 @@ def report_command(args: argparse.Namespace, token: str) -> int:
         print(f"sift: wrote the report to {args.output}")
     else:
         print(text)
+    return 0
+
+
+def sift_home(env: Mapping[str, str]) -> Path:
+    return Path(env.get("HOME") or Path.home()) / ".sift"
+
+
+def calibrate_offline(args: argparse.Namespace, env: Mapping[str, str], ask: Callable[[str], str]) -> int:
+    """`--report` and `--apply`, which need neither GitHub nor a model."""
+    paths = Paths(sift_home(env))
+    if args.apply:
+        return apply_learned(paths, ask, print, now=utc_now())
+    text = render_trend(load_records(paths, args.repo), scope=args.repo or "every repository")
+    if args.output:
+        args.output.write_text(text, encoding="utf-8")
+        print(f"sift: wrote the report to {args.output}")
+    else:
+        print(text)
+    return 0
+
+
+def calibrate_command(args: argparse.Namespace, env: Mapping[str, str], token: str, agent_runner: AgentRunner) -> int:
+    if not args.repo or not (args.pr or args.since):
+        print("sift: calibrate needs --repo and either --pr or --since (or --report, --apply)", file=sys.stderr)
+        return 2
+    try:
+        backend = backend_for(args.agent, env, agent_runner)
+        cfg = parse_config(None, user=read_user_config(env))
+    except BackendError as error:
+        print(f"sift: {error}", file=sys.stderr)
+        return 2
+    except ConfigError as error:
+        print(f"sift: {USER_CONFIG_PATH} is invalid: {error}", file=sys.stderr)
+        return 2
+    gh = GitHub(token, args.repo)
+    try:
+        numbers = list(dict.fromkeys(args.pr or [])) or gh.merged_pull_numbers(args.since)
+    except GitHubError as error:
+        print(f"sift: could not list the merged PRs of {args.repo}: {error}", file=sys.stderr)
+        return 1
+    if not numbers:
+        print(f"sift: no PRs merged in {args.repo} since {args.since:%Y-%m-%d}")
+        return 0
+    print(f"sift: calibrating {len(numbers)} PR(s) of {args.repo} with {cfg.roles.verifier} on {backend.name}")
+    budget = Budget(args.max_usd)
+    paths = Paths(sift_home(env))
+    outcome = calibrate(
+        gh,
+        backend.model_factory(budget),
+        budget,
+        model=cfg.roles.verifier,
+        repository=args.repo,
+        numbers=numbers,
+        paths=paths,
+        now=utc_now(),
+    )
+    for record in outcome.records:
+        print(render_pr(record))
+    for skip in outcome.skipped:
+        print(f"PR #{skip.pr_number}: skipped, {skip.reason}")
+    print()
+    print(render_trend(load_records(paths, args.repo), scope=args.repo), end="")
+    if outcome.learn_failed:
+        print("sift: the judge gave no answer when asked for rule suggestions; run calibrate again to retry")
+    if outcome.suggestions:
+        print(f"sift: {len(outcome.suggestions)} suggestion(s) in {paths.learned}; run `sift calibrate --apply`")
+    spent = sum(u.usd for u in budget.usage.values())
+    print(
+        f"sift: spent ${spent:.4f}"
+        + (f" notional on {backend.name} ({backend.note})" if backend.billing == "subscription" else "")
+    )
     return 0
 
 
@@ -395,13 +508,16 @@ def main(
     *,
     token_lookup: Callable[[], str | None] = gh_auth_token,
     agent_runner: AgentRunner = subprocess_agent,
+    ask: Callable[[str], str] = input,
 ) -> int:
     args = build_parser().parse_args(argv)
     env = os.environ if env is None else env
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    local = args.command in ("review", "report")
+    if args.command == "calibrate" and (args.report or args.apply):
+        return calibrate_offline(args, env, ask)
+    local = args.command in ("review", "report", "calibrate")
     token = env.get("GITHUB_TOKEN") or (token_lookup() if local else None)
     if not token:
         hint = " and `gh auth token` gave no token; run `gh auth login`" if local else ""
@@ -411,6 +527,8 @@ def main(
         return report_command(args, token)
     if args.command == "review":
         return review_command(args, env, token, agent_runner)
+    if args.command == "calibrate":
+        return calibrate_command(args, env, token, agent_runner)
     return actions_command(env, token)
 
 

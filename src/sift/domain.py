@@ -208,6 +208,7 @@ class PullRequestFacts:
     url: str
     title: str = ""
     body: str = ""
+    merged_at: str | None = None
 
     @property
     def is_fork(self) -> bool:

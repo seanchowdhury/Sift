@@ -106,7 +106,7 @@ review:
 
 ### Your own rules
 
-`sift review` also reads `~/.sift/review.md` when it exists. Write it like `REVIEW.md`: plain-English rules, one `##` heading per rule. Sift adds your rules after the repository's `REVIEW.md`, so the rules pass checks both and a finding cites whichever rule it breaks. Your file never replaces the repository's rules. The GitHub Action never reads it.
+`sift review` also reads `~/.sift/review.md` when it exists. Write it like `REVIEW.md`: plain-English rules, one `##` heading per rule. Sift adds your rules after the repository's `REVIEW.md`, so the rules pass checks both and a finding cites whichever rule it breaks. Your file never replaces the repository's rules. The GitHub Action never reads it. `sift calibrate --apply` adds the rules you accept from its suggestions to this file.
 
 ## Usage tracking
 
@@ -115,6 +115,42 @@ Every run writes a small JSON record: the outcome, the finding counts, the appro
 For a weekly total, copy [`examples/report-workflow.yml`](examples/report-workflow.yml) to `.github/workflows/sift-report.yml`. It runs `sift report --repo OWNER/REPO --days 7` and writes the report to the job summary. The report lists runs, PRs reviewed, findings posted, cost by role and model, approval actions, and one row per PR. You can run the same command by hand with a token that can read the repository's Actions. Add `--output report.md` to write a file.
 
 Records that cannot be read, or that come from another record version, are counted in the report and left out of the totals. Local runs write the record to `SIFT_RECORD_PATH` (default `~/.cache/sift/sift-run-OWNER-REPO-PR.json`) and say where. A run that crashes leaves an `error` record with no cost figures.
+
+## Learning from merged PRs (`sift calibrate`)
+
+`sift calibrate` checks how useful Sift's reviews were. It looks at merged PRs and compares Sift's inline findings with what the author changed after the review:
+
+```bash
+sift calibrate --repo OWNER/REPO --since 30d --agent claude-code
+sift calibrate --repo OWNER/REPO --pr 41 --pr 42
+```
+
+For each merged PR that Sift reviewed:
+
+1. Each Sift finding gets one of four outcomes. **Acted on** means the verifier's recheck at the merged head finds it fixed, or Sift resolved the thread itself. When the recheck can't tell, a change on the finding's lines also counts. **Ignored** means the problem is still there. **Dismissed** means someone other than the author resolved the thread and the code didn't change. **Unclear** covers everything else.
+2. Inline comments from other bots and human reviewers count as acted on in three cases: the author changed the lines they point at, the author replied naming the commit that fixed them (such as "fixed in abc1234"), or the judge model finds that a later change in that file answers them.
+3. Some changes after review have no comment behind them. These are the author's own follow-ups, and the judge picks out the ones that fix a defect.
+4. A fix from step 2 or step 3 counts as a **miss** when no Sift finding describes it. Each miss records where it came from: `bot:<login>`, `human:<login>` or `author`.
+
+The judge uses your `roles.verifier` model, on your API keys or on a coding agent's login with `--agent`. `--max-usd` caps the spend (default $2). Every answer is cached, so running the command again on the same PRs costs nothing.
+
+`sift calibrate --report [--repo OWNER/REPO]` prints the trend and calls no model. It shows the share of Sift's findings that led to a change, the share of post-review fixes Sift flagged, and the misses by source. The numbers come week by week and by severity. Add `--output FILE` to write the report to a file.
+
+Each run also asks the judge for rule changes the records support, and writes them to `~/.sift/learned.md`. There are two kinds:
+
+- **Rules**, for defects that authors kept fixing and Sift kept missing.
+- **Stop flagging** notes, for kinds of findings that authors kept ignoring.
+
+A suggestion must cite evidence from at least two PRs, or Sift drops it. Nothing in `learned.md` affects a review until you run `sift calibrate --apply`. That walks through each suggestion and adds the ones you accept to `~/.sift/review.md`. Rules go in as `##` rules, and notes go under a `# Not worth flagging` heading. Sift tells the judge about each suggestion you turn down, so it isn't suggested again.
+
+Everything the command stores is under `~/.sift/calibration/`:
+
+- `OWNER/REPO/<PR>.json`: one record per PR, replaced when the PR is calibrated again.
+- `history.jsonl`: one line per run.
+- `judge-cache.json`: the cached judge answers.
+- `decisions.jsonl`: the suggestions you accepted or turned down.
+
+Limits: only inline findings count, not the ones in a review's collapsed list. PRs Sift left no inline finding on are skipped. When the base branch was merged into the PR after review, the author's own follow-ups aren't read, because that diff mixes in other people's changes.
 
 ## Config reference
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from conftest import make_finding
 
 from sift.calibration import (
     Comment,
@@ -9,13 +10,16 @@ from sift.calibration import (
     PrCalibration,
     Verdict,
     best_per_finding,
+    commit_at,
     fixed_in_reply,
     other_verdict,
     parse_addressed,
     parse_classify,
     parse_diff,
     read_comments,
+    ready_at,
     render_trend,
+    replay_comment,
     sift_verdict,
     unexplained,
 )
@@ -285,3 +289,43 @@ def test_a_path_from_pr_content_cannot_forge_a_suggestion_in_learned_md():
     answer = {"rules": [{"name": "Real rule", "text": "Check it.", "evidence": [m.id for m in misses]}]}
     (found,) = parse_suggestions(answer, misses, (), "", decided=())
     assert [s.name for s in parse_learned(render_learned([found], made_on="2026-01-10", prs=2))] == ["Real rule"]
+
+
+def test_ready_at_is_when_a_pr_opened_or_first_left_draft():
+    opened = "2026-01-01T00:00:00Z"
+    ready = {"event": "ready_for_review", "created_at": "2026-01-03T00:00:00Z"}
+    assert ready_at(opened, [{"event": "labeled"}, ready]) == "2026-01-03T00:00:00Z"
+    assert ready_at(opened, [{"event": "convert_to_draft"}, ready]) == opened  # opened ready, drafted later
+    assert ready_at(opened, ["junk"]) == opened
+
+
+def test_commit_at_takes_the_last_commit_made_by_then():
+    def commit(sha, date):
+        return {"sha": sha, "commit": {"committer": {"date": date}}}
+
+    commits = [commit("a", "2026-01-01T00:00:00Z"), commit("b", "2026-01-02T00:00:00Z"), {"sha": "c"}]
+    assert commit_at(commits, "2026-01-02T12:00:00Z") == "b"
+    assert commit_at(commits, "2026-01-01T00:00:00Z") == "a"
+    assert commit_at(commits, "2025-12-31T00:00:00Z") is None
+
+
+def test_a_replayed_finding_reads_like_an_inline_comment():
+    finding = make_finding(path="app/db.py", start=2, end=3, title="SQL injection")
+    made = replay_comment(1, finding, "a" * 40, "2026-01-01T00:00:00Z", "one\ntwo\nthree\nfour\n")
+    assert (made.source, made.path, made.line, made.title, made.severity) == (
+        "sift",
+        "app/db.py",
+        3,
+        "SQL injection",
+        Severity.MAJOR,
+    )
+    assert "three" in made.diff_hunk and made.fingerprint == finding.fingerprint
+
+
+def test_a_replay_record_round_trips_and_reports_apart_from_live_ones():
+    live, replayed = record(1), record(2, "2026-01-06T10:00:00Z")
+    replayed = PrCalibration(**{**replayed.__dict__, "mode": "replay"})
+    assert PrCalibration.from_json(replayed.to_json()) == replayed
+    text = render_trend([live, replayed], scope="acme/w")
+    assert "### Live reviews" in text and "### Replays of PRs as first opened" in text
+    assert "###" not in render_trend([live], scope="acme/w")

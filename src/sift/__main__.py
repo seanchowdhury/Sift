@@ -21,7 +21,7 @@ from sift import __version__
 from sift.agents import AGENTS, AgentRunner, subprocess_agent
 from sift.approval import Mode
 from sift.backend import Backend, BackendError, api_backend, backend_for
-from sift.calibrate import DEFAULT_CALIBRATE_USD, Paths, apply_learned, calibrate, load_records
+from sift.calibrate import DEFAULT_CALIBRATE_USD, Paths, ReplaySetup, apply_learned, calibrate, load_records
 from sift.calibration import render_pr, render_trend
 from sift.config import USER_CONFIG_PATH, USER_GUIDANCE_PATH, ConfigError, parse_config
 from sift.github import GitHub, GitHubError
@@ -196,6 +196,11 @@ def build_parser() -> argparse.ArgumentParser:
     action = calibrate.add_mutually_exclusive_group()
     action.add_argument("--report", action="store_true", help="show how Sift has done over time; calls no model")
     action.add_argument("--apply", action="store_true", help="walk through ~/.sift/learned.md and accept or reject")
+    calibrate.add_argument(
+        "--replay",
+        action="store_true",
+        help="first review each PR again, dry run, as it was when first opened or taken out of draft (needs --agent)",
+    )
     calibrate.add_argument("--output", type=Path, help="with --report, write the report to this file")
     return parser
 
@@ -273,9 +278,17 @@ def calibrate_command(args: argparse.Namespace, env: Mapping[str, str], token: s
     if not args.repo or not (args.pr or args.since):
         print("sift: calibrate needs --repo and either --pr or --since (or --report, --apply)", file=sys.stderr)
         return 2
+    if args.replay and not args.agent:
+        print(
+            "sift: --replay needs --agent, because PR-Agent reviews a PR's current diff, not the one it first had",
+            file=sys.stderr,
+        )
+        return 2
     try:
         backend = backend_for(args.agent, env, agent_runner)
-        cfg = parse_config(None, user=read_user_config(env))
+        user_config = read_user_config(env)
+        user_guidance = read_user_file(env, "review.md")
+        cfg = parse_config(None, user=user_config)
     except BackendError as error:
         print(f"sift: {error}", file=sys.stderr)
         return 2
@@ -303,6 +316,13 @@ def calibrate_command(args: argparse.Namespace, env: Mapping[str, str], token: s
         numbers=numbers,
         paths=paths,
         now=utc_now(),
+        replay_setup=ReplaySetup(
+            token,
+            settings_from(env, token, dry_run=True, user_config=user_config, user_guidance=user_guidance),
+            backend,
+        )
+        if args.replay
+        else None,
     )
     for record in outcome.records:
         print(render_pr(record))

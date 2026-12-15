@@ -20,9 +20,10 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Literal
 
-from sift.domain import Severity
+from sift.domain import Finding, Severity
 from sift.threads import RECHECK_SYSTEM, EarlierThread, Fixed, Recheck, StillPresent, build_prompt
 from sift.triage import FINGERPRINT_MARKER
+from sift.verify import numbered_window
 
 SCHEMA_VERSION = 1
 SLACK_LINES = 3  # a change this close to a comment's line counts as touching it
@@ -31,6 +32,7 @@ MAX_ISSUE = 300
 
 Source = Literal["sift", "bot", "human"]
 Outcome = Literal["acted", "ignored", "dismissed", "unclear"]
+Mode = Literal["live", "replay"]
 OUTCOMES: tuple[Outcome, ...] = ("acted", "ignored", "dismissed", "unclear")
 
 _HIDDEN = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -365,6 +367,59 @@ def parse_same_issue(answer: Mapping, findings: Sequence[Comment]) -> Comment | 
     return None
 
 
+def _when(stamp: object) -> datetime | None:
+    if not isinstance(stamp, str):
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def ready_at(created_at: str, timeline: Iterable[object]) -> str:
+    """When the PR was first up for review: when it was opened, or, for a PR opened as a draft, when it first
+    left draft. A PR whose first draft event is `convert_to_draft` was opened ready."""
+    for event in timeline:
+        kind = _mapping(event).get("event")
+        if kind == "convert_to_draft":
+            return created_at
+        if kind == "ready_for_review" and isinstance(_mapping(event).get("created_at"), str):
+            return _mapping(event)["created_at"]
+    return created_at
+
+
+def commit_at(commits: Iterable[object], when: str) -> str | None:
+    """The last of the PR's commits, in GitHub's order, committed at or before `when`. None when every commit is
+    later, as after a rebase that rewrote them."""
+    limit = _when(when)
+    found = None
+    for commit in commits:
+        item = _mapping(commit)
+        stamp = _when(_mapping(_mapping(item.get("commit")).get("committer")).get("date"))
+        if limit and stamp and stamp <= limit and isinstance(item.get("sha"), str):
+            found = item["sha"]
+    return found
+
+
+def replay_comment(n: int, finding: Finding, commit: str, when: str, file_text: str | None) -> Comment:
+    """A replayed finding, shaped like the inline comment Sift would have posted on `commit`."""
+    span = finding.span
+    hunk = numbered_window(file_text, span.start, span.end, 3) if file_text else ""
+    return Comment(
+        id=-n,
+        author="sift",
+        source="sift",
+        path=span.path,
+        line=span.end,
+        commit=commit,
+        created_at=when,
+        text=f"**{finding.severity.label.capitalize()}** · {finding.candidate.title}\n\n{finding.candidate.body}",
+        diff_hunk=hunk,
+        fingerprint=finding.fingerprint,
+        severity=finding.severity,
+    )
+
+
 @dataclass(frozen=True)
 class FindingResult:
     fingerprint: str
@@ -398,6 +453,7 @@ class PrCalibration:
     others_acted: int  # other reviewers' comments the author acted on, Sift's catches among them included
     usd: float
     notes: tuple[str, ...] = ()
+    mode: Mode = "live"  # "replay": Sift's findings come from a dry-run review of the PR as first opened
 
     def count(self, outcome: Outcome) -> int:
         return sum(f.outcome == outcome for f in self.findings)
@@ -427,9 +483,18 @@ class PrCalibration:
                 others_acted=int(data["others_acted"]),
                 usd=float(data["usd"]),
                 notes=tuple(str(n) for n in data.get("notes") or ()),
+                mode=_mode(data.get("mode", "live")),
             )
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"the record is malformed: {error}") from error
+
+
+def _mode(value: object) -> Mode:
+    if value == "live":
+        return "live"
+    if value == "replay":
+        return "replay"
+    raise ValueError(f"unknown mode {value!r}")
 
 
 def _finding(data: Mapping) -> FindingResult:
@@ -520,11 +585,25 @@ def _percent(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.0%}"
 
 
+MODE_TITLES: Mapping[Mode, str] = {"live": "Live reviews", "replay": "Replays of PRs as first opened"}
+
+
 def render_trend(records: Sequence[PrCalibration], *, scope: str) -> str:
-    """The calibration report: totals, then one row per week the PRs merged in, then by severity."""
+    """The calibration report. Live reviews and replays are told apart, since a replay reviews code the author
+    had not yet changed for anyone, and its numbers mean something different."""
     lines = [f"## Sift calibration for {scope}", ""]
     if not records:
         return "\n".join(lines + ["No calibrated PRs yet. Run `sift calibrate --repo OWNER/NAME --since 30d`.", ""])
+    modes = [m for m in MODE_TITLES if any(r.mode == m for r in records)]
+    for mode in modes:
+        chosen = [r for r in records if r.mode == mode]
+        lines += _render_section(chosen, MODE_TITLES[mode] if len(modes) > 1 else "")
+    return "\n".join(lines) + "\n"
+
+
+def _render_section(records: Sequence[PrCalibration], title: str) -> list[str]:
+    """Totals, then one row per week the PRs merged in, then by severity."""
+    lines = [f"### {title}", ""] if title else []
     total = totals(records)
     by_source = ", ".join(f"{n} from {k}" for k, n in sorted(total.misses_by_source.items())) or "none"
     lines += [
@@ -554,12 +633,12 @@ def render_trend(records: Sequence[PrCalibration], *, scope: str) -> str:
             known = [f for f in chosen_findings if f.outcome != "unclear"]
             rate = sum(f.outcome == "acted" for f in known) / len(known) if known else None
             lines.append(f"| {severity.label} | {len(chosen_findings)} | {_percent(rate)} |")
-    return "\n".join(lines) + "\n"
+    return [*lines, ""]
 
 
 def render_pr(record: PrCalibration) -> str:
     """One line per finding and per miss, for the terminal after a PR is calibrated."""
-    lines = [f"PR #{record.pr_number}: {record.title}"]
+    lines = [f"PR #{record.pr_number}: {record.title}" + (" (replay)" if record.mode == "replay" else "")]
     for f in record.findings:
         lines.append(f"  {f.outcome:<9} {f.severity:<7} {f.path}:{f.line} {f.title} ({f.how})")
     for m in record.misses:

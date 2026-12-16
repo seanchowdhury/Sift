@@ -22,8 +22,9 @@ def test_two_risk_labels_give_the_higher_level():
     assert read_risk(make_pr(labels=("sift:risk:low", "sift:risk:high"))) is RiskLevel.HIGH
 
 
-def test_an_unknown_risk_level_is_ignored():
-    assert read_risk(make_pr(labels=("sift:risk:critical",))) is RiskLevel.NORMAL
+@pytest.mark.parametrize("label", ["sift:risk:critical", "sift:risk: low", " sift:risk:low", "sift:risk:low "])
+def test_only_the_three_exact_risk_labels_count(label):
+    assert read_risk(make_pr(labels=(label,))) is RiskLevel.NORMAL
 
 
 def test_labels_name_the_level():

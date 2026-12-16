@@ -33,15 +33,14 @@ class RiskLevel(IntEnum):
         return LABEL_PREFIX + self.name.lower()
 
 
-RISK_LABELS = frozenset(level.label for level in RiskLevel)
+_BY_LABEL = {level.label: level for level in RiskLevel}
+RISK_LABELS = frozenset(_BY_LABEL)
 
 
 def level_of_label(label: str) -> RiskLevel | None:
-    """The level a `sift:risk:<level>` label names, case ignored. None for any other label."""
-    name = label.strip().casefold()
-    if not name.startswith(LABEL_PREFIX):
-        return None
-    return RiskLevel.parse(name.removeprefix(LABEL_PREFIX))
+    """The level one of the three `sift:risk:<level>` labels names, case ignored. None for any other label,
+    including near misses such as `sift:risk: low`."""
+    return _BY_LABEL.get(label.casefold())
 
 
 def read_risk(pr: PullRequestFacts) -> RiskLevel:

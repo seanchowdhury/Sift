@@ -50,6 +50,7 @@ from sift.render import (
     RenderedReview,
     check_output,
     claimed_comment,
+    clean,
     one_line,
     over_budget_comment,
     parse_override,
@@ -59,6 +60,7 @@ from sift.render import (
     redact_review,
     render_review,
 )
+from sift.risk import Risk, RiskLevel, combine, level_of_label, model_risk, read_risk, rules_risk
 from sift.scope import decide_scope
 from sift.threads import (
     RECHECK_SYSTEM,
@@ -99,6 +101,9 @@ class GitHubApi(Protocol):
     def comment_reactions(self, comment_id: int) -> list[dict]: ...
     def issue(self, number: int) -> tuple[str, str] | None: ...
     def issue_comments(self, number: int) -> list[dict]: ...
+    def issue_events(self, number: int) -> list[dict]: ...
+    def add_label(self, number: int, label: str) -> None: ...
+    def remove_label(self, number: int, label: str) -> None: ...
     def issue_comment_reactions(self, comment_id: int) -> list[dict]: ...
     def open_pull_numbers(self) -> list[int]: ...
     def create_issue_comment(self, number: int, body: str) -> None: ...
@@ -551,6 +556,128 @@ def _coverage(finder_result: FinderResult, verified: Sequence, reviewable: set[s
     )
 
 
+def _hand_set_risk(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> tuple[Risk | None, Risk | None]:
+    """Risk labels people with write access put on the PR: one set by someone other than the author, which
+    overrides Sift's own check, and one the author set, which can only raise the level. An author must not be able
+    to lower the risk of their own change, as they cannot dismiss a finding on it either.
+
+    Raises GitHubError when the PR's events cannot be read, since then nobody can tell who set the label.
+    """
+    on_pr = {label.casefold(): level for label in pr.labels if (level := level_of_label(label)) is not None}
+    if not on_pr:
+        return None, None
+    setters: dict[str, str] = {}
+    for event in gh.issue_events(pr.number):
+        if not isinstance(event, Mapping) or event.get("event") != "labeled":
+            continue
+        label, actor = event.get("label"), event.get("actor")
+        if not isinstance(label, Mapping) or not isinstance(actor, Mapping):
+            continue
+        name, login = label.get("name"), actor.get("login")
+        if isinstance(name, str) and isinstance(login, str) and name.casefold() in on_pr:
+            setters[name.casefold()] = login
+    by_people = [
+        (on_pr[name], login)
+        for name, login in setters.items()
+        if _bare(login) != _bare(bot_login) and gh.permission(login) in WRITE_ROLES
+    ]
+
+    def strongest(found: list[tuple[RiskLevel, str]]) -> Risk | None:
+        if not found:
+            return None
+        level, login = max(found)
+        return Risk(level, (f"the `{level.label}` label was set by hand by {login}",))
+
+    is_author = [_bare(login) == _bare(pr.author) for _, login in by_people]
+    return (
+        strongest([found for found, mine in zip(by_people, is_author, strict=True) if not mine]),
+        strongest([found for found, mine in zip(by_people, is_author, strict=True) if mine]),
+    )
+
+
+def _set_risk_label(gh: GitHubApi, pr: PullRequestFacts, level: RiskLevel) -> str | None:
+    """Make `level`'s label the PR's only risk label. Labels are compared by level, so a label already naming it
+    in other casing stays. Returns why that failed, or None."""
+    try:
+        for label in pr.labels:
+            if (current := level_of_label(label)) is not None and current is not level:
+                gh.remove_label(pr.number, label)
+        if level not in {level_of_label(label) for label in pr.labels}:
+            gh.add_label(pr.number, level.label)
+    except GitHubError as error:
+        log.warning("could not set the risk label: %s", error)
+        return f"could not set the `{level.label}` label: {error}"
+    return None
+
+
+async def _hand_set(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> tuple[Risk | None, Risk | None, bool]:
+    """`_hand_set_risk`, and whether the PR's events were unreadable."""
+    try:
+        override, by_author = await asyncio.to_thread(_hand_set_risk, gh, pr, bot_login)
+        return override, by_author, False
+    except GitHubError as error:
+        log.warning("could not read who set the risk label: %s", error)
+        return None, None, True
+
+
+async def _assess_risk(
+    gh: GitHubApi,
+    pr: PullRequestFacts,
+    cfg: SiftConfig,
+    files: Sequence[ChangedFile],
+    client: ModelClient,
+    settings: Settings,
+) -> tuple[Risk, str]:
+    """The PR's risk and a note for the review. A hand-set label wins; otherwise Sift classifies the PR. Either way
+    the winning level's label becomes the PR's only risk label."""
+    by_hand, by_author, unreadable = await _hand_set(gh, pr, settings.bot_login)
+    risk = by_hand
+    if risk is None:
+        paths = [p for f in files for p in (f.path, f.previous_path) if p]
+        rules = rules_risk(paths, cfg.risk.low, cfg.risk.high)
+        # Nothing ranks above HIGH, so the rules alone settle it without a model call.
+        risk = (
+            rules
+            if rules.level is RiskLevel.HIGH
+            else combine(rules, await model_risk(client, cfg.roles.summarizer, files))
+        )
+        if not unreadable:
+            # A person may have set a label while the model ran, so read the labels again before acting.
+            try:
+                pr = await asyncio.to_thread(gh.pull_request, pr.number)
+            except GitHubError as error:
+                log.warning("could not read the PR's labels again: %s", error)
+                unreadable = True
+            else:
+                by_hand, by_author, unreadable = await _hand_set(gh, pr, settings.bot_login)
+                risk = by_hand or risk
+        if by_hand is None and by_author is not None and by_author.level > risk.level:
+            risk = by_author
+    if unreadable:
+        # Keep the labels as they are and take the higher level: a person may have set one.
+        labeled = read_risk(pr)
+        if labeled > risk.level:
+            risk = Risk(labeled, (f"the PR carries `{labeled.label}`",))
+        return risk, _risk_note(risk, "could not read who set the risk label, so Sift left it as it is")
+    failed = None if settings.dry_run else await asyncio.to_thread(_set_risk_label, gh, pr, risk.level)
+    return risk, _risk_note(risk, failed or "")
+
+
+def _risk_note(risk: Risk, problem: str) -> str:
+    """One line for the review's notes. The reasons can hold model text, so they are cleaned."""
+    why = clean("; ".join(risk.reasons))
+    text = f"risk: {risk.level.name.lower()}" + (f" ({why})" if why else "")
+    return " · ".join(filter(None, (text, problem)))
+
+
+def _human_required(risk: Risk, cfg: SiftConfig) -> str | None:
+    if risk.level <= cfg.risk.approve_up_to:
+        return None
+    if risk.level is RiskLevel.HIGH:
+        return "the PR is high risk, so a person must approve it even when Sift finds nothing"
+    return f"the PR is {risk.level.name.lower()} risk, above `risk.approve_up_to`, so a person must approve it"
+
+
 async def run(
     gh: GitHubApi, trigger: Trigger, settings: Settings, backend: Backend, *, now: Clock = utc_now
 ) -> RunResult:
@@ -713,6 +840,7 @@ async def run(
     )
     coverage = _coverage(finder_result, verified, reviewable)
 
+    risk, risk_note = await _assess_risk(gh, pr, cfg, files, client, settings)
     reviews, comments = await asyncio.gather(
         asyncio.to_thread(gh.reviews, pr.number), asyncio.to_thread(gh.review_comments, pr.number)
     )
@@ -742,6 +870,7 @@ async def run(
         coverage,
         {t.fingerprint: t.severity for t in thread_plan.still_open if cfg.review.rules_block or not t.rule},
         rules_block=cfg.review.rules_block,
+        human_required=_human_required(risk, cfg),
     )
     prior = find_prior(reviews, settings.bot_login)
     reuse = None
@@ -764,6 +893,7 @@ async def run(
                 (
                     f"orchestrated review: {review_plan.reason}" if orchestrated else "",
                     unavailable_note(context_failed),
+                    risk_note,
                 ),
             )
         ),

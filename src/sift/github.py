@@ -7,6 +7,7 @@ import os
 from collections.abc import Iterator, Mapping
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -256,6 +257,17 @@ class GitHub:
 
     def issue_comments(self, number: int) -> list[dict]:
         return list(self._paginate(f"/issues/{number}/comments"))
+
+    def issue_events(self, number: int) -> list[dict]:
+        """The issue or PR's events, oldest first, such as who added each label."""
+        return list(self._paginate(f"/issues/{number}/events"))
+
+    def add_label(self, number: int, label: str) -> None:
+        """GitHub creates the label in the repository when it does not exist yet."""
+        self._json("POST", f"/issues/{number}/labels", json={"labels": [label]})
+
+    def remove_label(self, number: int, label: str) -> None:
+        self._json("DELETE", f"/issues/{number}/labels/{quote(label, safe='')}")
 
     def issue_comment_reactions(self, comment_id: int) -> list[dict]:
         return list(self._paginate(f"/issues/comments/{comment_id}/reactions", limit=200))

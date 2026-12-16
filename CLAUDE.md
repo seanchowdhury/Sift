@@ -59,6 +59,10 @@ python3 -m venv <venv>
 
 Keep `".[dev]"` quoted. In zsh, an unquoted `$dir[dev]` reads as an array index.
 
+Always make this virtualenv. Never search the disk for an existing `ruff` or venv: a search from `/` or `~` on a Mac opens privacy prompts for the user.
+
+A new model call in `run` changes the call counts and costs that `test_run`, `test_run_threads`, `test_bench_runner` and `test_explain` assert. Teach `verifier_by_title` in `tests/fake_github.py` to answer the new prompt, and update those counts in the same change.
+
 When a test checks which model an agent ran, set a model that is not that agent's default for the role. Otherwise the test still passes when Sift ignores the config, because the agent falls back to the same model.
 
 ## Before a paid benchmark run

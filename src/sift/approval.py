@@ -50,6 +50,7 @@ class Mode(StrEnum):
 class PolicyResult:
     passed: bool
     reasons: tuple[str, ...]
+    human_required: bool = False  # the PR's risk is above what Sift may approve, so even an earlier approval goes
 
 
 def evaluate_policy(
@@ -62,13 +63,15 @@ def evaluate_policy(
     still_open: Mapping[str, Severity] | None = None,
     *,
     rules_block: bool = False,
+    human_required: str | None = None,
 ) -> PolicyResult:
     """`still_open` maps the fingerprint of each earlier finding that is still open and can block to its severity.
 
     Findings the finder raised again this run join it, with their fresh severity. Each fingerprint counts once.
-    Findings that cite a REVIEW.md rule count only when `rules_block` is on.
+    Findings that cite a REVIEW.md rule count only when `rules_block` is on. `human_required` says why the PR's
+    risk needs a person's approval, or is None.
     """
-    reasons: list[str] = []
+    reasons: list[str] = [human_required] if human_required else []
 
     earlier = {**(still_open or {}), **{f.fingerprint: f.severity for f in triage.carried if f.blocks(rules_block)}}
     earlier_blocking = sum(severity >= policy.max_severity for severity in earlier.values())
@@ -102,7 +105,7 @@ def evaluate_policy(
         reasons.append("the PR was opened by Sift's own identity")
 
     reasons.extend(f"review incomplete: {problem}" for problem in coverage.problems)
-    return PolicyResult(passed=not reasons, reasons=tuple(reasons))
+    return PolicyResult(passed=not reasons, reasons=tuple(reasons), human_required=human_required is not None)
 
 
 def _preview(paths: Sequence[str], limit: int = 3) -> str:
@@ -330,6 +333,10 @@ def decide(mode: Mode, policy: PolicyResult, prior: PriorApproval | None, reuse:
         return Approve("the policy passes") if policy.passed else WouldNotApprove(policy.reasons)
     if prior.state == "withdrawn":
         return WouldNotApprove(("Sift withdrew its earlier approval; a person must approve this PR",) + policy.reasons)
+    if policy.human_required:
+        if prior.state == "approved":
+            return Dismiss(prior.review_id, policy.reasons[0])
+        return WouldNotApprove(policy.reasons)
     if reuse is None:
         return Dismiss(prior.review_id, "the earlier approval could not be checked against this push")
     if not reuse.commit_present:

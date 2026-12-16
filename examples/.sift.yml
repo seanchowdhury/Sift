@@ -117,3 +117,13 @@ context:
   jira_url:
   # Project keys a ticket key must start with, such as [PAY, CORE]. Empty: any key such as ABC-123.
   jira_projects: []
+
+risk:
+  # Path rules for the PR's risk level, which Sift puts on the PR as a sift:risk:low, normal or high label.
+  # A person with write access can set that label by hand to override Sift.
+  # Low risk needs no human eyes: a PR is low only when every file it changes matches one of these,
+  # such as ["docs/**", "*.md"].
+  low: []
+  # High risk always needs a human review, even when Sift finds nothing: any changed file matching one of
+  # these, such as ["billing/**", "auth/**", "migrations/**"], makes the PR high risk.
+  high: []

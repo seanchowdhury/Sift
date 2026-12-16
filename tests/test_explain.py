@@ -151,7 +151,7 @@ def test_a_review_opens_with_the_summary_and_leads_each_finding_with_plain_engli
     assert review["body"].startswith("**What this PR does:** It makes queries safe.\n\n**Why:** Issue 3 asked for it.")
     (comment,) = review["comments"]
     assert comment["body"].startswith(f"**Major** · major issue 5\n\n{PLAIN['problem']}")
-    verifier_calls = [(s, u) for _, s, u in model.calls if "explain a pull request" not in s]
+    verifier_calls = [(s, u) for _, s, u in model.calls if "explain a pull request" not in s and "risky" not in s]
     assert all('"explain"' in s and "SQL injection report" in u for s, u in verifier_calls)
     (summary_user,) = [u for _, s, u in model.calls if "explain a pull request" in s]
     assert "Safer queries" in summary_user and "major at app/db.py:5: " + PLAIN["problem"] in summary_user

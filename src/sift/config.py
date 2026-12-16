@@ -18,6 +18,7 @@ import yaml
 
 from sift.approval import parse_reuse_rule
 from sift.domain import DEFAULT_OFF, Category, Severity
+from sift.risk import RiskLevel
 
 CONFIG_PATH = ".sift.yml"
 USER_CONFIG_PATH = "~/.sift/config.yml"
@@ -187,10 +188,11 @@ class ContextConfig:
 @dataclass(frozen=True)
 class RiskConfig:
     """Path rules for a PR's risk level. A file matching `high` makes the PR high risk; a PR is low risk only
-    when every file it changes matches `low`."""
+    when every file it changes matches `low`. `approve_up_to` is the highest level Sift may approve."""
 
     low: tuple[str, ...] = ()
     high: tuple[str, ...] = ()
+    approve_up_to: RiskLevel = RiskLevel.NORMAL
 
 
 @dataclass(frozen=True)
@@ -460,8 +462,13 @@ def _parse_context(raw: Mapping[str, Any]) -> ContextConfig:
 
 
 def _parse_risk(raw: Mapping[str, Any]) -> RiskConfig:
-    s = _section(raw, "risk", {"low", "high"})
-    return RiskConfig(low=_strings(s.get("low"), "risk.low"), high=_strings(s.get("high"), "risk.high"))
+    s = _section(raw, "risk", {"low", "high", "approve_up_to"})
+    approve_up_to = RiskLevel.parse(s.get("approve_up_to", "normal"))
+    if approve_up_to not in (RiskLevel.LOW, RiskLevel.NORMAL):
+        raise ConfigError("`risk.approve_up_to` must be low or normal; Sift never approves a high-risk PR")
+    return RiskConfig(
+        low=_strings(s.get("low"), "risk.low"), high=_strings(s.get("high"), "risk.high"), approve_up_to=approve_up_to
+    )
 
 
 def _site_url(value: Any) -> bool:

@@ -178,7 +178,7 @@ Every key is optional. Unknown keys are errors.
 | --- | --- | --- |
 | `roles.finder` | `openai/gpt-6.3-astra` | Model that finds candidates. |
 | `roles.verifier` | `anthropic/claude-sonnet-5-5` | Model that checks each candidate. |
-| `roles.summarizer` | `anthropic/claude-haiku-5-5` | Model that writes the PR summary and classifies a new push for approval reuse. |
+| `roles.summarizer` | `anthropic/claude-haiku-5-5` | Model that writes the PR summary, judges the PR's risk level, and classifies a new push for approval reuse. |
 | `review.type` | `standard` | `multi-agent` runs the orchestrated review on every PR, not only one with `orchestrate.label`. |
 | `review.level` | `standard` | `quick` is one finder pass, `standard` two (plus one for `tests` when it is in `focus`), `deep` one per concern. |
 | `review.max_inline_findings` | `5` | Cap on inline comments. Major and blocker findings always post inline and use up slots first. Minor and nit findings get what is left. |
@@ -210,6 +210,9 @@ Every key is optional. Unknown keys are errors.
 | `context.providers` | `[pr-description]` | Where that context comes from: `pr-description`, and `jira` for the Jira tickets the PR links. |
 | `context.jira_url` | none | Your Jira site, such as `https://acme.atlassian.net`. Required for `jira`. |
 | `context.jira_projects` | `[]` | Project keys a ticket key must start with, such as `[PAY, CORE]`. Empty allows any key. |
+| `risk.low` | `[]` | A PR is low risk only when every changed file matches one of these, such as `docs/**`, and the summarizer agrees. |
+| `risk.high` | `[]` | Any changed file matching one of these, such as `billing/**`, makes the PR high risk. |
+| `risk.approve_up_to` | `normal` | The highest risk level Sift may approve: `low` or `normal`. Sift never approves a high-risk PR. |
 
 Lockfiles, build output, minified files and generated code are always ignored. Workflows, `.github/actions`, `CODEOWNERS`, `.sift.yml`, `REVIEW.md` and `.pr_agent.toml` are always protected from approval.
 
@@ -239,8 +242,20 @@ Sift refuses to approve when any of these hold:
 - A required label is missing.
 - The PR was opened by Sift's own identity.
 - The review was incomplete: a finder pass failed, files went unreviewed, the budget ran out, or a finding could not be verified.
+- The PR's risk is above `risk.approve_up_to`. A high-risk PR always needs a person, even when Sift finds nothing. If Sift approved an earlier push, it withdraws that approval.
 
 A finding dismissed with 👎 does not count. Only users with write access count, and the PR author cannot dismiss a finding on their own PR.
+
+### Risk levels
+
+Every review labels the PR `sift:risk:low`, `sift:risk:normal` or `sift:risk:high`, and says why in the review's notes. Two things set the level, and the higher one wins:
+
+- The path rules in `risk:`. Any file on a `risk.high` path makes the PR high. A PR whose files all sit on `risk.low` paths is low. Files that match neither count as normal.
+- The summarizer, which reads the file names and the diff and answers low, normal or high. Like the re-approval check, it never sees the PR title or body. It is skipped when the path rules already say high.
+
+So a PR is low risk only when the rules and the model agree. If the model gives no answer, or the diff is too large or binary to read whole, the PR is at least normal.
+
+A person with write access can set the label by hand. Sift then uses that level and leaves the label alone, until someone removes it. Adding a label starts no review, so the new level applies from the next push or `/sift review`. If Sift cannot read who set a label, it keeps the label and uses the higher of it and its own level.
 
 ### The re-approval rule
 

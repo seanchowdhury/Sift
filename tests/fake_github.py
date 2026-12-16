@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from fakes import FakeModel
 
 from sift.backend import Backend
@@ -47,6 +49,10 @@ class FakeGitHub:
         self.issues: dict[int, tuple[str, str]] = {}
         self.issue_reactions: dict[int, list[dict]] = {}
         self.open_numbers: list[int] = [pr.number]
+        self.events: list[dict] = []
+        self.label_log: list[tuple[str, str]] = []
+        self.label_writes_fail = False
+        self.events_unreadable = False
         self.clock = "2026-01-01T00:00:00Z"
         self._next_id = 100
 
@@ -80,6 +86,29 @@ class FakeGitHub:
 
     def issue_comments(self, number):
         return [dict(c) for c in self.issue_comment_log]
+
+    def issue_events(self, number):
+        if self.events_unreadable:
+            raise GitHubError(500, "events unavailable")
+        return list(self.events)
+
+    def label_by(self, label: str, login: str) -> None:
+        """A person adds `label` to the PR by hand."""
+        self.pr = replace(self.pr, labels=(*self.pr.labels, label))
+        self.events.append({"event": "labeled", "label": {"name": label}, "actor": {"login": login}})
+
+    def add_label(self, number, label):
+        if self.label_writes_fail:
+            raise GitHubError(403, "labels are read-only")
+        self.label_log.append(("add", label))
+        self.pr = replace(self.pr, labels=(*self.pr.labels, label))
+        self.events.append({"event": "labeled", "label": {"name": label}, "actor": {"login": BOT}})
+
+    def remove_label(self, number, label):
+        if self.label_writes_fail:
+            raise GitHubError(403, "labels are read-only")
+        self.label_log.append(("remove", label))
+        self.pr = replace(self.pr, labels=tuple(name for name in self.pr.labels if name != label))
 
     def issue_comment_reactions(self, comment_id):
         return self.issue_reactions.get(comment_id, [])
@@ -229,6 +258,8 @@ def verifier_by_title(intent: str = "new", **billing) -> FakeModel:
             return {"intent": intent}
         if "explain a pull request" in system:
             return {"does": "It changes the widgets.", "why": "", "look": ""}
+        if "how risky it is to merge" in system:
+            return {"level": "normal", "reason": "It changes ordinary code."}
         title = user.split("Finding at lines ")[1].split(": ", 1)[1].split("\n")[0]
         line = user.split("Finding at lines ")[1].split("-")[0]
         return {

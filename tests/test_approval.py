@@ -256,6 +256,13 @@ class TestDecide:
         assert isinstance(decide(Mode.ON, PASS, None, None), Approve)
         assert decide(Mode.ON, FAIL, None, None) == WouldNotApprove(FAIL.reasons)
 
+    @pytest.mark.parametrize("reuse", [None, ALLOWED, DENIED, GONE])
+    def test_a_pr_that_needs_a_person_is_never_approved_and_loses_a_live_approval(self, reuse):
+        human = PolicyResult(False, ("high risk",), human_required=True)
+        assert decide(Mode.ON, human, None, reuse) == WouldNotApprove(("high risk",))
+        assert decide(Mode.ON, human, STALE, reuse) == WouldNotApprove(("high risk",))
+        assert decide(Mode.ON, human, APPROVED, reuse) == Dismiss(APPROVED.review_id, "high risk")
+
     @pytest.mark.parametrize("prior", [APPROVED, STALE])
     def test_on_keeps_an_earlier_approval_when_the_reuse_rule_allows_it(self, prior):
         assert isinstance(decide(Mode.ON, PASS, prior, ALLOWED), KeepApproval)

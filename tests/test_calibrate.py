@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 
@@ -8,7 +9,7 @@ from fake_github import FakeCalibrationGitHub
 from fakes import FakeModel
 
 from sift.__main__ import main
-from sift.calibrate import Paths, calibrate, load_cache, load_records, save_cache
+from sift.calibrate import Paths, calibrate, load_cache, load_records, save_cache, save_record
 from sift.calibration import ADDRESSED_SYSTEM, CLASSIFY_SYSTEM, SAME_ISSUE_SYSTEM
 from sift.learned import LEARN_SYSTEM, Suggestion, render_learned
 from sift.llm import Budget
@@ -218,3 +219,58 @@ def test_saving_the_cache_keeps_answers_another_run_saved_meanwhile(tmp_path):
     save_cache(paths, {"theirs": {"a": 1}})
     save_cache(paths, {"mine": {"b": 2}})
     assert load_cache(paths) == {"theirs": {"a": 1}, "mine": {"b": 2}}
+
+
+def test_a_replay_scores_its_own_findings_from_the_commit_it_reviewed(tmp_path):
+    from sift.calibrate import Judge, Replayed, calibrate_pr
+    from sift.calibration import Comment
+    from sift.domain import Severity
+
+    replayed = Replayed(
+        REVIEWED,
+        (
+            Comment(
+                id=-1,
+                author="sift",
+                source="sift",
+                path="app/jobs.py",
+                line=30,
+                commit=REVIEWED,
+                created_at="2026-01-01T00:00:00Z",
+                text="**Major** · Off by one",
+                diff_hunk="",
+                fingerprint="feedfacecafe",
+                severity=Severity.MAJOR,
+            ),
+        ),
+        usd=0.5,
+    )
+    gh = github()
+    gh.texts["app/jobs.py"] = "for n in range(len(items)):\n"
+
+    def answers(model, system, user):
+        if system == RECHECK_SYSTEM:
+            return {"status": "fixed", "evidence": "for n in range(len(items)):", "reason": "bound fixed"}
+        return judge(model, system, user)
+
+    record = asyncio.run(
+        calibrate_pr(
+            gh, Judge(FakeModel(answers), "m"), "acme/widgets", 7, now="t", spent=lambda: 0.0, replayed=replayed
+        )
+    )
+    assert record.mode == "replay" and record.usd == 0.5
+    assert [(f.title, f.outcome) for f in record.findings] == [("Off by one", "acted")]  # the live Sift finding is gone
+    # the jobs.py fix is the replay's catch; the db.py fix the live review prompted is the live review's catch
+    assert [(m.source, m.path) for m in record.misses] == [
+        ("bot:sift-app[bot]", "app/db.py"),
+        ("human:carol", "app/api.py"),
+    ]
+    save_record(Paths(tmp_path), record)
+    assert (tmp_path / "calibration" / "acme" / "widgets" / "7.replay.json").exists()
+
+
+def test_replay_needs_a_coding_agent(tmp_path, capsys):
+    code = main(
+        ["calibrate", "--repo", "acme/widgets", "--pr", "7", "--replay"], {"HOME": str(tmp_path), "GITHUB_TOKEN": "t"}
+    )
+    assert code == 2 and "--replay needs --agent" in capsys.readouterr().err

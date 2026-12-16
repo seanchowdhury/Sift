@@ -18,13 +18,16 @@ import json
 import logging
 import os
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
+
+import httpx
 
 from sift import __version__
+from sift.backend import Backend
 from sift.calibration import (
     ADDRESSED_SYSTEM,
     CLASSIFY_SYSTEM,
@@ -33,11 +36,13 @@ from sift.calibration import (
     Comment,
     Hunk,
     Miss,
+    Mode,
     PrCalibration,
     Verdict,
     addressed_prompt,
     best_per_finding,
     classify_prompt,
+    commit_at,
     finding_result,
     fixed_in_reply,
     miss_source,
@@ -48,14 +53,16 @@ from sift.calibration import (
     parse_diff,
     parse_same_issue,
     read_comments,
+    ready_at,
     recheck_prompt,
+    replay_comment,
     same_issue_prompt,
     sift_verdict,
     totals,
     unexplained,
 )
-from sift.domain import PullRequestFacts
-from sift.github import GitHubError
+from sift.domain import ChangedFile, PullRequestFacts
+from sift.github import GitHub, GitHubError
 from sift.learned import (
     LEARN_SYSTEM,
     Suggestion,
@@ -69,6 +76,7 @@ from sift.learned import (
     worth_asking,
 )
 from sift.llm import Budget, BudgetExceeded, ModelClient
+from sift.run import Settings, Trigger, run
 from sift.threads import Fixed, Recheck, Unclear, parse_recheck
 from sift.usage import Role
 
@@ -88,6 +96,7 @@ class CalibrationGitHub(Protocol):
     def compare_diff(self, base: str, head: str) -> str | None: ...
     def file_text(self, path: str, ref: str) -> str | None: ...
     def merged_pull_numbers(self, since: datetime) -> list[int]: ...
+    def timeline(self, number: int) -> list[dict]: ...
 
 
 @dataclass(frozen=True)
@@ -104,8 +113,8 @@ class Paths:
     def root(self) -> Path:
         return self.home / "calibration"
 
-    def record(self, repository: str, number: int) -> Path:
-        return self.root / repository / f"{number}.json"
+    def record(self, repository: str, number: int, mode: Mode = "live") -> Path:
+        return self.root / repository / (f"{number}.json" if mode == "live" else f"{number}.{mode}.json")
 
     @property
     def history(self) -> Path:
@@ -187,10 +196,28 @@ async def _recheck(judge: Judge, gh: CalibrationGitHub, comment: Comment, head: 
     return Unclear("the recheck gave no answer") if answer is None else parse_recheck(answer, text)
 
 
+@dataclass(frozen=True)
+class Replayed:
+    """A dry-run review of a PR as it stood at `commit`, with its findings shaped as Sift's inline comments."""
+
+    commit: str
+    findings: tuple[Comment, ...]
+    usd: float  # what the review cost, notional on a subscription
+
+
 async def calibrate_pr(
-    gh: CalibrationGitHub, judge: Judge, repository: str, number: int, *, now: str, spent: Callable[[], float]
+    gh: CalibrationGitHub,
+    judge: Judge,
+    repository: str,
+    number: int,
+    *,
+    now: str,
+    spent: Callable[[], float],
+    replayed: Replayed | None = None,
 ) -> PrCalibration | Skipped:
-    """Calibrate one merged PR. Raises GitHubError when GitHub will not give up what the PR needs."""
+    """Calibrate one merged PR. With `replayed`, its findings are Sift's, any Sift left on the PR count as
+    another bot's, and the author's changes are read from the replayed commit. Raises GitHubError when GitHub
+    will not give up what the PR needs."""
     before = spent()
     pr = await asyncio.to_thread(gh.pull_request, number)
     if not pr.merged_at:
@@ -202,11 +229,15 @@ async def calibrate_pr(
         asyncio.to_thread(gh.pr_commits, number),
     )
     comments = read_comments(raw, threads, pr.author)
-    if not any(c.source == "sift" for c in comments):
+    if replayed is not None:
+        # The live Sift review becomes one more reviewer the replay is compared with.
+        earlier = (replace(c, source="bot", fingerprint=None) if c.source == "sift" else c for c in comments)
+        comments = (*earlier, *replayed.findings)
+    elif not any(c.source == "sift" for c in comments):
         return Skipped(number, "Sift left no inline findings on it")
     shas = [c["sha"] for c in commits if isinstance(c, Mapping) and isinstance(c.get("sha"), str)]
     order = {sha: n for n, sha in enumerate(shas)}
-    first = _first_reviewed(comments, reviews, order, pr.author)
+    first = replayed.commit if replayed else _first_reviewed(comments, reviews, order, pr.author)
     if first is None:
         return Skipped(number, "the reviewed commits are no longer in the PR, so there is nothing to compare")
 
@@ -268,7 +299,7 @@ async def calibrate_pr(
     merged_in = any(
         isinstance(c.get("parents"), list) and len(c["parents"]) > 1
         for c in commits
-        if isinstance(c, Mapping) and order.get(str(c.get("sha")), -1) > order[first]
+        if isinstance(c, Mapping) and order.get(str(c.get("sha")), -1) > order.get(first, -1)
     )
     follow_ups = diffs.get(first)
     if merged_in:
@@ -309,9 +340,89 @@ async def calibrate_pr(
         findings=tuple(finding_result(v) for v in best_per_finding(sift_verdicts)),
         misses=tuple(misses),
         others_acted=len(others_acted),
-        usd=round(spent() - before, 6),
+        usd=round(spent() - before + (replayed.usd if replayed else 0.0), 6),
         notes=tuple(notes),
+        mode="replay" if replayed else "live",
     )
+
+
+class ReplayGitHub(GitHub):
+    """The real GitHub client, reading only, that shows a merged PR as it stood at `commit`: that head, that
+    diff, and no earlier reviews, threads or comments."""
+
+    def __init__(self, token: str, repository: str, commit: str):
+        super().__init__(token, repository)
+        self._commit = commit
+
+    def pull_request(self, number: int) -> PullRequestFacts:
+        pr = super().pull_request(number)
+        files = self.compare_files(pr.base_sha, self._commit)
+        return replace(
+            pr,
+            head_sha=self._commit,
+            draft=False,
+            additions=sum(f.additions for f in files),
+            deletions=sum(f.deletions for f in files),
+        )
+
+    def changed_files(self, number: int) -> list[ChangedFile]:
+        return self.compare_files(self.pull_request(number).base_sha, self._commit)
+
+    def pr_commit_shas(self, number: int) -> list[str]:
+        shas = super().pr_commit_shas(number)
+        return shas[: shas.index(self._commit) + 1] if self._commit in shas else [self._commit]
+
+    def reviews(self, number: int) -> list[dict]:
+        return []
+
+    def review_comments(self, number: int) -> list[dict]:
+        return []
+
+    def review_threads(self, number: int) -> list[dict]:
+        return []
+
+    def issue_comments(self, number: int) -> list[dict]:
+        return []
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        if method != "GET":
+            raise GitHubError(405, f"a replay never writes to GitHub ({method} {path})")
+        return super()._request(method, path, **kwargs)
+
+
+@dataclass(frozen=True)
+class ReplaySetup:
+    """What a replayed review runs with: the settings and backend of `sift review`, in dry-run mode."""
+
+    token: str
+    settings: Settings
+    backend: Backend
+
+
+async def replay(setup: ReplaySetup, gh: GitHub, repository: str, number: int) -> Replayed | Skipped:
+    """Review the PR as it stood when it was first up for review, posting nothing."""
+    pr, timeline, commits = await asyncio.gather(
+        asyncio.to_thread(gh.pull_request, number),
+        asyncio.to_thread(gh.timeline, number),
+        asyncio.to_thread(gh.pr_commits, number),
+    )
+    if not pr.created_at:
+        return Skipped(number, "GitHub gave no time the PR was opened")
+    when = ready_at(pr.created_at, timeline)
+    commit = commit_at(commits, when)
+    if commit is None:
+        return Skipped(number, "no commit is older than the time it was first up for review (history rewritten?)")
+    replay_gh = ReplayGitHub(setup.token, repository, commit)
+    result = await run(replay_gh, Trigger(pr_number=number, manual=True), setup.settings, setup.backend)
+    if result.skipped:
+        return Skipped(number, f"the replayed review was skipped: {result.skipped}")
+    findings = (*result.triage.inline, *result.triage.summary) if result.triage else ()
+    paths = sorted({f.span.path for f in findings})
+    texts = dict(
+        zip(paths, await asyncio.gather(*(asyncio.to_thread(gh.file_text, p, commit) for p in paths)), strict=True)
+    )
+    comments = tuple(replay_comment(n, f, commit, when, texts.get(f.span.path)) for n, f in enumerate(findings, 1))
+    return Replayed(commit, comments, result.record.total_usd + result.record.subscription_usd)
 
 
 def _read_json_lines(path: Path) -> list[dict]:
@@ -371,7 +482,7 @@ def load_records(paths: Paths, repository: str | None = None) -> list[PrCalibrat
 
 
 def save_record(paths: Paths, record: PrCalibration) -> None:
-    path = paths.record(record.repository, record.pr_number)
+    path = paths.record(record.repository, record.pr_number, record.mode)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(record.to_json(), encoding="utf-8")
 
@@ -419,28 +530,46 @@ async def _calibrate_all(
     stored: Sequence[PrCalibration],
     guidance: str,
     decided: Mapping[str, Mapping],
+    replay_with: Callable[[int], Awaitable[Replayed | Skipped]] | None = None,
 ) -> RunOutcome:
+    reviews_usd = 0.0  # replayed reviews, notional on a subscription, all counted against the limit
+
     def spent() -> float:
         return sum(u.usd for u in budget.usage.values())
 
     records: list[PrCalibration] = []
     skipped: list[Skipped] = []
     for number in numbers:
-        if budget.exhausted:
+        if budget.exhausted or (replay_with and spent() + reviews_usd >= budget.limit_usd):
             skipped.append(Skipped(number, f"the ${budget.limit_usd:.2f} limit is used up"))
             continue
         try:
-            result = await calibrate_pr(gh, Judge(client, model), repository, number, now=stamp, spent=spent)
+            replayed = await replay_with(number) if replay_with else None
+            if isinstance(replayed, Skipped):
+                skipped.append(replayed)
+                continue
+            reviews_usd += replayed.usd if replayed else 0.0
+            result = await calibrate_pr(
+                gh, Judge(client, model), repository, number, now=stamp, spent=spent, replayed=replayed
+            )
         except GitHubError as error:
             result = Skipped(number, f"GitHub would not give it up: {error}")
         if isinstance(result, Skipped):
             skipped.append(result)
         else:
             records.append(result)
-    every = {(r.repository, r.pr_number): r for r in (*stored, *records)}
+    every = {(r.repository, r.pr_number, r.mode): r for r in (*stored, *records)}
     learner = Judge(client, model)
     suggestions = await learn(learner, list(every.values()), guidance, decided)
     return RunOutcome(tuple(records), tuple(skipped), suggestions, learn_failed=bool(learner.failures))
+
+
+def _replayer(
+    setup: ReplaySetup, gh: CalibrationGitHub, repository: str
+) -> Callable[[int], Awaitable[Replayed | Skipped]]:
+    if not isinstance(gh, GitHub):
+        raise TypeError("a replay reviews through the real GitHub client")
+    return lambda number: replay(setup, gh, repository, number)
 
 
 def calibrate(
@@ -453,9 +582,11 @@ def calibrate(
     numbers: Sequence[int],
     paths: Paths,
     now: datetime,
+    replay_setup: ReplaySetup | None = None,
 ) -> RunOutcome:
-    """Calibrate each PR, store the records, log the run and refresh learned.md. A PR GitHub will not give up
-    is skipped with GitHub's message, and the rest go on."""
+    """Calibrate each PR, store the records, log the run and refresh learned.md. With `replay_setup`, each PR
+    is first reviewed again as it stood when it was first up for review. A PR GitHub will not give up is
+    skipped with GitHub's message, and the rest go on."""
     cache = load_cache(paths)
     stored = load_records(paths)
     stamp = now.isoformat(timespec="seconds")
@@ -472,13 +603,14 @@ def calibrate(
                 stored=stored,
                 guidance=_read_text(paths.review),
                 decided=_decided(paths),
+                replay_with=_replayer(replay_setup, gh, repository) if replay_setup else None,
             )
         )
     finally:
         save_cache(paths, cache)
     for record in outcome.records:
         save_record(paths, record)
-    prs = len({(r.repository, r.pr_number) for r in (*stored, *outcome.records)})
+    prs = len({(r.repository, r.pr_number, r.mode) for r in (*stored, *outcome.records)})
     if not outcome.learn_failed:  # keep the suggestions already there rather than replace them with none
         paths.home.mkdir(parents=True, exist_ok=True)
         paths.learned.write_text(

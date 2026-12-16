@@ -168,7 +168,19 @@ Everything the command stores is under `~/.sift/calibration/`:
 - `judge-cache.json`: the cached judge answers.
 - `decisions.jsonl`: the suggestions you accepted or turned down.
 
-Limits: only inline findings count, not the ones in a review's collapsed list. PRs Sift left no inline finding on are skipped. When the base branch was merged into the PR after review, the author's own follow-ups aren't read, because that diff mixes in other people's changes.
+### Replaying PRs Sift never reviewed
+
+`sift calibrate --replay` runs Sift on each PR again, as a dry run that posts nothing:
+
+```bash
+sift calibrate --repo OWNER/REPO --since 30d --agent claude-code --replay --max-usd 10
+```
+
+Sift reviews the code from when the PR was first opened, or from when it first came out of draft if it was opened as a draft. That code is the last commit made before that moment. The review reads your `~/.sift/review.md`, so it tests the rules you accepted from `--apply` too. Its findings are then scored like a live review's. Inline comments Sift posted on the PR at the time count as another bot's, so the report shows what the replay catches that the earlier review didn't.
+
+A replay record is stored as `<PR>.replay.json`, next to the live one, and `--report` shows replays in their own section. Replay needs `--agent`, because PR-Agent always reviews a PR's current diff. Each replay is a full review, so `--max-usd` caps the review cost as well as the judge's, notional cost on a subscription included. PRs that were rebased after they opened may have no commit older than that moment, and Sift skips them.
+
+Limits: only inline findings count, not the ones in a review's collapsed list. PRs Sift left no inline finding on are skipped, unless you replay them. When the base branch was merged into the PR after review, the author's own follow-ups aren't read, because that diff mixes in other people's changes.
 
 ## Config reference
 

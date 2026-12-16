@@ -47,6 +47,17 @@ MAX_THREAD_PAGES = 30
 MAX_PULL_PAGES = 30
 
 
+def _changed_file(f: dict) -> ChangedFile:
+    return ChangedFile(
+        path=f["filename"],
+        status=f.get("status", "modified"),
+        additions=int(f.get("additions") or 0),
+        deletions=int(f.get("deletions") or 0),
+        patch=f.get("patch"),
+        previous_path=f.get("previous_filename"),
+    )
+
+
 def _stamp(value: object) -> datetime | None:
     """A GitHub timestamp, or None when it is missing or malformed."""
     if not isinstance(value, str):
@@ -143,20 +154,21 @@ class GitHub:
             head_ref=str(data["head"].get("ref") or ""),
             body=str(data.get("body") or ""),
             merged_at=data["merged_at"] if isinstance(data.get("merged_at"), str) else None,
+            created_at=data["created_at"] if isinstance(data.get("created_at"), str) else None,
         )
 
     def changed_files(self, number: int) -> list[ChangedFile]:
-        return [
-            ChangedFile(
-                path=f["filename"],
-                status=f.get("status", "modified"),
-                additions=int(f.get("additions") or 0),
-                deletions=int(f.get("deletions") or 0),
-                patch=f.get("patch"),
-                previous_path=f.get("previous_filename"),
-            )
-            for f in self._paginate(f"/pulls/{number}/files")
-        ]
+        return [_changed_file(f) for f in self._paginate(f"/pulls/{number}/files")]
+
+    def compare_files(self, base: str, head: str) -> list[ChangedFile]:
+        """The files `base...head` changes, as `changed_files` gives them for a PR. GitHub lists at most 300."""
+        data = self._json("GET", f"/compare/{base}...{head}", params={"per_page": 100})
+        files = data.get("files") if isinstance(data, dict) else None
+        return [_changed_file(f) for f in files or [] if isinstance(f, dict) and isinstance(f.get("filename"), str)]
+
+    def timeline(self, number: int) -> list[dict]:
+        """The PR's timeline events, oldest first, such as `ready_for_review` and `convert_to_draft`."""
+        return list(self._paginate(f"/issues/{number}/timeline", limit=3000))
 
     def file_text(self, path: str, ref: str) -> str | None:
         """File contents at a ref, or None when the file does not exist there."""

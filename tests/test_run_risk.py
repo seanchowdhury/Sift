@@ -107,17 +107,17 @@ def test_approve_up_to_low_keeps_sift_from_approving_a_normal_pr():
 
 
 def test_a_writer_s_hand_set_label_overrides_sift_and_is_left_alone():
-    gh = world("app/db.py", permissions={"alice": "write"})
-    gh.label_by("sift:risk:high", "alice")
+    gh = world("app/db.py", permissions={"bob": "write"})
+    gh.label_by("sift:risk:high", "bob")
     _, model = go(gh, level="low")
     assert gh.label_log == [] and gh.pr.labels == ("sift:risk:high",)
-    assert "set by hand by alice" in gh.created[0]["body"] and gh.created[0]["event"] == "COMMENT"
+    assert "set by hand by bob" in gh.created[0]["body"] and gh.created[0]["event"] == "COMMENT"
     assert not any("how risky" in system for _, system, _ in model.calls)
 
 
 def test_a_writer_can_lower_the_level_by_hand():
-    gh = world("billing/charge.py", config=RULES, permissions={"alice": "admin"})
-    gh.label_by("sift:risk:normal", "alice")
+    gh = world("billing/charge.py", config=RULES, permissions={"bob": "admin"})
+    gh.label_by("sift:risk:normal", "bob")
     go(gh)
     assert gh.pr.labels == ("sift:risk:normal",) and gh.created[0]["event"] == "APPROVE"
 
@@ -180,20 +180,20 @@ def test_a_label_in_other_casing_for_the_same_level_is_kept():
 
 
 def test_a_hand_set_label_replaces_sift_s_own_competing_label():
-    gh = world("app/db.py", permissions={"alice": "write"})
+    gh = world("app/db.py", permissions={"bob": "write"})
     go(gh, level="high")
-    gh.label_by("sift:risk:normal", "alice")
+    gh.label_by("sift:risk:normal", "bob")
     go(gh, level="high")
     assert gh.pr.labels == ("sift:risk:normal",) and gh.created[-1]["event"] == "APPROVE"
 
 
 def test_a_label_a_person_adds_while_the_model_runs_wins():
-    gh = world("app/db.py", permissions={"alice": "write"})
+    gh = world("app/db.py", permissions={"bob": "write"})
     base = verifier_by_title()
 
     def answer(model, system, user):
         if "how risky it is to merge" in system:
-            gh.label_by("sift:risk:high", "alice")
+            gh.label_by("sift:risk:high", "bob")
             return {"level": "normal", "reason": "ordinary code"}
         return base.answer(model, system, user)
 
@@ -205,4 +205,19 @@ def test_a_label_a_person_adds_while_the_model_runs_wins():
         backend_of(lambda budget: model, finder_returning([])),
     )
     assert gh.pr.labels == ("sift:risk:high",) and gh.created[0]["event"] == "COMMENT"
-    assert "set by hand by alice" in gh.created[0]["body"]
+    assert "set by hand by bob" in gh.created[0]["body"]
+
+
+def test_the_author_cannot_lower_the_risk_of_their_own_pr():
+    gh = world("billing/charge.py", config=RULES, permissions={"alice": "write"})
+    gh.label_by("sift:risk:low", gh.pr.author)
+    go(gh)
+    assert gh.pr.labels == ("sift:risk:high",) and gh.created[0]["event"] == "COMMENT"
+
+
+def test_the_author_can_raise_the_risk_of_their_own_pr():
+    gh = world("app/db.py", permissions={"alice": "write"})
+    gh.label_by("sift:risk:high", gh.pr.author)
+    go(gh, level="normal")
+    assert gh.pr.labels == ("sift:risk:high",) and gh.created[0]["event"] == "COMMENT"
+    assert "set by hand by" in gh.created[0]["body"]

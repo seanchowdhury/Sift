@@ -119,15 +119,11 @@ context:
   jira_projects: []
 
 risk:
-  # Sift labels each PR sift:risk:low, normal or high from these path rules and the summarizer's read of the
-  # diff; the higher of the two wins, and files that match no rule count as normal. A person with write access
-  # can set the label by hand to override Sift from the next review on.
-  # Low risk needs no human eyes: a PR is low only when every file it changes matches one of these,
-  # such as ["docs/**", "*.md"].
+  # Sift labels each PR sift:risk:low, normal or high: the higher of these path rules and the summarizer's read
+  # of the diff, with unmatched files counting as normal. A writer other than the author can set it by hand.
+  # A PR is low risk only when every changed file matches one of these, such as ["docs/**", "*.md"].
   low: []
-  # High risk always needs a human review, even when Sift finds nothing: any changed file matching one of
-  # these, such as ["billing/**", "auth/**", "migrations/**"], makes the PR high risk.
+  # Any changed file matching one of these, such as ["billing/**", "auth/**"], makes the PR high risk.
   high: []
-  # The highest level Sift may approve (when approvals are on): low or normal. A high-risk PR always needs a
-  # person's approval, even when Sift finds nothing.
+  # The highest level Sift may approve: low or normal. A high-risk PR always needs a person.
   approve_up_to: normal

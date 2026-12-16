@@ -255,7 +255,7 @@ Every review labels the PR `sift:risk:low`, `sift:risk:normal` or `sift:risk:hig
 
 So a PR is low risk only when the rules and the model agree. If the model gives no answer, or the diff is too large or binary to read whole, the PR is at least normal.
 
-A person with write access can set the label by hand. Sift then uses that level and leaves the label alone, until someone removes it. Adding a label starts no review, so the new level applies from the next push or `/sift review`. If Sift cannot read who set a label, it keeps the label and uses the higher of it and its own level.
+A person with write access can set the label by hand. Sift then uses that level and keeps that label as the PR's only risk label. The PR's author can only raise the level this way, never lower it, just as they cannot dismiss a finding on their own PR. Adding a label starts no review, so the new level applies from the next push or `/sift review`. If Sift cannot read who set a label, it keeps the label and uses the higher of it and its own level.
 
 ### The re-approval rule
 

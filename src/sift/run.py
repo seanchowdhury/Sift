@@ -556,14 +556,16 @@ def _coverage(finder_result: FinderResult, verified: Sequence, reviewable: set[s
     )
 
 
-def _hand_set_risk(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> Risk | None:
-    """The level of a risk label a person with write access put on the PR, which overrides Sift's own check.
+def _hand_set_risk(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> tuple[Risk | None, Risk | None]:
+    """Risk labels people with write access put on the PR: one set by someone other than the author, which
+    overrides Sift's own check, and one the author set, which can only raise the level. An author must not be able
+    to lower the risk of their own change, as they cannot dismiss a finding on it either.
 
     Raises GitHubError when the PR's events cannot be read, since then nobody can tell who set the label.
     """
     on_pr = {label.casefold(): level for label in pr.labels if (level := level_of_label(label)) is not None}
     if not on_pr:
-        return None
+        return None, None
     setters: dict[str, str] = {}
     for event in gh.issue_events(pr.number):
         if not isinstance(event, Mapping) or event.get("event") != "labeled":
@@ -579,10 +581,18 @@ def _hand_set_risk(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> Risk 
         for name, login in setters.items()
         if _bare(login) != _bare(bot_login) and gh.permission(login) in WRITE_ROLES
     ]
-    if not by_people:
-        return None
-    level, login = max(by_people)
-    return Risk(level, (f"the `{level.label}` label was set by hand by {login}",))
+
+    def strongest(found: list[tuple[RiskLevel, str]]) -> Risk | None:
+        if not found:
+            return None
+        level, login = max(found)
+        return Risk(level, (f"the `{level.label}` label was set by hand by {login}",))
+
+    is_author = [_bare(login) == _bare(pr.author) for _, login in by_people]
+    return (
+        strongest([found for found, mine in zip(by_people, is_author, strict=True) if not mine]),
+        strongest([found for found, mine in zip(by_people, is_author, strict=True) if mine]),
+    )
 
 
 def _set_risk_label(gh: GitHubApi, pr: PullRequestFacts, level: RiskLevel) -> str | None:
@@ -600,13 +610,14 @@ def _set_risk_label(gh: GitHubApi, pr: PullRequestFacts, level: RiskLevel) -> st
     return None
 
 
-async def _hand_set(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> tuple[Risk | None, bool]:
+async def _hand_set(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> tuple[Risk | None, Risk | None, bool]:
     """`_hand_set_risk`, and whether the PR's events were unreadable."""
     try:
-        return await asyncio.to_thread(_hand_set_risk, gh, pr, bot_login), False
+        override, by_author = await asyncio.to_thread(_hand_set_risk, gh, pr, bot_login)
+        return override, by_author, False
     except GitHubError as error:
         log.warning("could not read who set the risk label: %s", error)
-        return None, True
+        return None, None, True
 
 
 async def _assess_risk(
@@ -619,7 +630,7 @@ async def _assess_risk(
 ) -> tuple[Risk, str]:
     """The PR's risk and a note for the review. A hand-set label wins; otherwise Sift classifies the PR. Either way
     the winning level's label becomes the PR's only risk label."""
-    by_hand, unreadable = await _hand_set(gh, pr, settings.bot_login)
+    by_hand, by_author, unreadable = await _hand_set(gh, pr, settings.bot_login)
     risk = by_hand
     if risk is None:
         paths = [p for f in files for p in (f.path, f.previous_path) if p]
@@ -638,8 +649,10 @@ async def _assess_risk(
                 log.warning("could not read the PR's labels again: %s", error)
                 unreadable = True
             else:
-                by_hand, unreadable = await _hand_set(gh, pr, settings.bot_login)
+                by_hand, by_author, unreadable = await _hand_set(gh, pr, settings.bot_login)
                 risk = by_hand or risk
+        if by_hand is None and by_author is not None and by_author.level > risk.level:
+            risk = by_author
     if unreadable:
         # Keep the labels as they are and take the higher level: a person may have set one.
         labeled = read_risk(pr)

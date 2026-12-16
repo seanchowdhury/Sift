@@ -185,6 +185,15 @@ class ContextConfig:
 
 
 @dataclass(frozen=True)
+class RiskConfig:
+    """Path rules for a PR's risk level. A file matching `high` makes the PR high risk; a PR is low risk only
+    when every file it changes matches `low`."""
+
+    low: tuple[str, ...] = ()
+    high: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class CheckConfig:
     fail_on: Severity | None = Severity.BLOCKER
 
@@ -200,6 +209,7 @@ class SiftConfig:
     explain: ExplainConfig = field(default_factory=ExplainConfig)
     orchestrate: OrchestrateConfig = field(default_factory=OrchestrateConfig)
     context: ContextConfig = field(default_factory=ContextConfig)
+    risk: RiskConfig = field(default_factory=RiskConfig)
     guidance: str = ""
 
 
@@ -449,6 +459,11 @@ def _parse_context(raw: Mapping[str, Any]) -> ContextConfig:
     )
 
 
+def _parse_risk(raw: Mapping[str, Any]) -> RiskConfig:
+    s = _section(raw, "risk", {"low", "high"})
+    return RiskConfig(low=_strings(s.get("low"), "risk.low"), high=_strings(s.get("high"), "risk.high"))
+
+
 def _site_url(value: Any) -> bool:
     """An https URL with a host and no query or fragment, so a path appended to it stays the request's path."""
     if not isinstance(value, str):
@@ -503,6 +518,7 @@ def parse_config(
         "explain",
         "orchestrate",
         "context",
+        "risk",
     }
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(sorted(map(str, unknown)))}")
@@ -518,6 +534,7 @@ def parse_config(
         explain=_parse_explain(raw),
         orchestrate=_parse_orchestrate(raw),
         context=_parse_context(raw),
+        risk=_parse_risk(raw),
         guidance=join_guidance(guidance, user_guidance),
     )
 

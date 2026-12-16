@@ -586,17 +586,27 @@ def _hand_set_risk(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> Risk 
 
 
 def _set_risk_label(gh: GitHubApi, pr: PullRequestFacts, level: RiskLevel) -> str | None:
-    """Make `level`'s label the PR's only risk label. Returns why that failed, or None."""
+    """Make `level`'s label the PR's only risk label. Labels are compared by level, so a label already naming it
+    in other casing stays. Returns why that failed, or None."""
     try:
         for label in pr.labels:
-            if level_of_label(label) is not None and label != level.label:
+            if (current := level_of_label(label)) is not None and current is not level:
                 gh.remove_label(pr.number, label)
-        if level.label not in pr.labels:
+        if level not in {level_of_label(label) for label in pr.labels}:
             gh.add_label(pr.number, level.label)
     except GitHubError as error:
         log.warning("could not set the risk label: %s", error)
         return f"could not set the `{level.label}` label: {error}"
     return None
+
+
+async def _hand_set(gh: GitHubApi, pr: PullRequestFacts, bot_login: str) -> tuple[Risk | None, bool]:
+    """`_hand_set_risk`, and whether the PR's events were unreadable."""
+    try:
+        return await asyncio.to_thread(_hand_set_risk, gh, pr, bot_login), False
+    except GitHubError as error:
+        log.warning("could not read who set the risk label: %s", error)
+        return None, True
 
 
 async def _assess_risk(
@@ -607,25 +617,31 @@ async def _assess_risk(
     client: ModelClient,
     settings: Settings,
 ) -> tuple[Risk, str]:
-    """The PR's risk and a note for the review. A hand-set label wins; otherwise Sift classifies and labels the PR."""
-    try:
-        by_hand = await asyncio.to_thread(_hand_set_risk, gh, pr, settings.bot_login)
-        unreadable = False
-    except GitHubError as error:
-        log.warning("could not read who set the risk label: %s", error)
-        by_hand, unreadable = None, True
-    if by_hand is not None:
-        return by_hand, _risk_note(by_hand, "")
-    paths = [p for f in files for p in (f.path, f.previous_path) if p]
-    rules = rules_risk(paths, cfg.risk.low, cfg.risk.high)
-    # Nothing ranks above HIGH, so the rules alone settle it without a model call.
-    risk = (
-        rules
-        if rules.level is RiskLevel.HIGH
-        else combine(rules, await model_risk(client, cfg.roles.summarizer, files))
-    )
+    """The PR's risk and a note for the review. A hand-set label wins; otherwise Sift classifies the PR. Either way
+    the winning level's label becomes the PR's only risk label."""
+    by_hand, unreadable = await _hand_set(gh, pr, settings.bot_login)
+    risk = by_hand
+    if risk is None:
+        paths = [p for f in files for p in (f.path, f.previous_path) if p]
+        rules = rules_risk(paths, cfg.risk.low, cfg.risk.high)
+        # Nothing ranks above HIGH, so the rules alone settle it without a model call.
+        risk = (
+            rules
+            if rules.level is RiskLevel.HIGH
+            else combine(rules, await model_risk(client, cfg.roles.summarizer, files))
+        )
+        if not unreadable:
+            # A person may have set a label while the model ran, so read the labels again before acting.
+            try:
+                pr = await asyncio.to_thread(gh.pull_request, pr.number)
+            except GitHubError as error:
+                log.warning("could not read the PR's labels again: %s", error)
+                unreadable = True
+            else:
+                by_hand, unreadable = await _hand_set(gh, pr, settings.bot_login)
+                risk = by_hand or risk
     if unreadable:
-        # Keep the label as it is and take the higher level: a person may have set it.
+        # Keep the labels as they are and take the higher level: a person may have set one.
         labeled = read_risk(pr)
         if labeled > risk.level:
             risk = Risk(labeled, (f"the PR carries `{labeled.label}`",))

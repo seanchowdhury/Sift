@@ -171,3 +171,38 @@ def test_without_approvals_the_level_is_still_labeled_and_noted():
     gh = world("billing/x.py", config=RULES)
     go(gh, mode=Mode.OFF)
     assert gh.pr.labels == ("sift:risk:high",) and "risk: high" in gh.created[0]["body"]
+
+
+def test_a_label_in_other_casing_for_the_same_level_is_kept():
+    gh = world("app/db.py", labels=("Sift:Risk:High",))
+    go(gh, level="high")
+    assert gh.label_log == [] and gh.pr.labels == ("Sift:Risk:High",)
+
+
+def test_a_hand_set_label_replaces_sift_s_own_competing_label():
+    gh = world("app/db.py", permissions={"alice": "write"})
+    go(gh, level="high")
+    gh.label_by("sift:risk:normal", "alice")
+    go(gh, level="high")
+    assert gh.pr.labels == ("sift:risk:normal",) and gh.created[-1]["event"] == "APPROVE"
+
+
+def test_a_label_a_person_adds_while_the_model_runs_wins():
+    gh = world("app/db.py", permissions={"alice": "write"})
+    base = verifier_by_title()
+
+    def answer(model, system, user):
+        if "how risky it is to merge" in system:
+            gh.label_by("sift:risk:high", "alice")
+            return {"level": "normal", "reason": "ordinary code"}
+        return base.answer(model, system, user)
+
+    model = FakeModel(answer)
+    sync(run)(
+        gh,
+        Trigger(7, manual=False),
+        Settings(mode=Mode.ON, bot_login=BOT, github_token="tok"),
+        backend_of(lambda budget: model, finder_returning([])),
+    )
+    assert gh.pr.labels == ("sift:risk:high",) and gh.created[0]["event"] == "COMMENT"
+    assert "set by hand by alice" in gh.created[0]["body"]

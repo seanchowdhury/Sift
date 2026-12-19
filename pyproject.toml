@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "respx", "ruff==0.17.7", "mypy==2.4.1", "types-PyYAML"]
+dev = ["pytest", "respx", "ruff==0.17.7", "mypy==2.5.0", "types-PyYAML"]
 
 [project.scripts]
 sift = "sift.__main__:main"
